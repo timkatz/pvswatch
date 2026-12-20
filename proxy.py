@@ -96,6 +96,11 @@ ALERT_BATTERY_PCT = float(os.environ.get("ALERT_BATTERY_PCT", "20"))
 # SunVault grid/backup state (livedata midstate) is polled on its own, faster
 # loop so a short outage isn't missed between 5-min refreshes.
 MIDSTATE_POLL_SECS = int(os.environ.get("MIDSTATE_POLL_SECS", "60"))
+# Where the weather is looked up (decimal degrees; a nearby town is plenty).
+# Blank = no weather, and no request ever leaves for the weather service.
+WEATHER_LAT = os.environ.get("WEATHER_LAT", "").strip()
+WEATHER_LON = os.environ.get("WEATHER_LON", "").strip()
+WEATHER_POLL_SECS = 900
 COST_PER_KWH = float(os.environ.get("COST_PER_KWH", "0.30"))
 # Time-of-use rate plan as JSON (all-in $/kWh, delivery + generation). Shape:
 #   {"tz": "America/Los_Angeles", "adder": 0.05, "seasons": [
@@ -1295,6 +1300,61 @@ def _midstate_record(value, now=None):
         _send_ntfy("SunVault state unknown",
                    f"The Hub+ state changed {prev} -> {value} (unknown). Check the SunStrong app.",
                    tags="grey_question")
+
+
+# Current weather for the house picture (sky, clouds, rain). From Open-Meteo,
+# which needs no key. Only the two coordinates above are sent.
+_weather = {"data": None}
+
+
+def _weather_kind(code, cloud):
+    if code is None:
+        return "clear"
+    if code in (95, 96, 99):
+        return "storm"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if 51 <= code <= 67 or 80 <= code <= 82:
+        return "rain"
+    if code in (45, 48):
+        return "fog"
+    if code == 3 or (cloud or 0) >= 85:
+        return "overcast"
+    if code == 2 or (cloud or 0) >= 35:
+        return "cloudy"
+    return "clear"
+
+
+def _weather_fetch():
+    r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=15, params={
+        "latitude": WEATHER_LAT, "longitude": WEATHER_LON,
+        "current": "temperature_2m,weather_code,cloud_cover,precipitation,wind_speed_10m,is_day",
+        "temperature_unit": "fahrenheit", "wind_speed_unit": "mph", "precipitation_unit": "inch"})
+    r.raise_for_status()
+    c = r.json().get("current") or {}
+    code, cloud = c.get("weather_code"), c.get("cloud_cover")
+    return {"kind": _weather_kind(code, cloud), "code": code,
+            "cloud_pct": cloud, "temp_f": c.get("temperature_2m"), "precip_in": c.get("precipitation"),
+            "wind_mph": c.get("wind_speed_10m"), "is_day": bool(c.get("is_day")), "ts": time.time()}
+
+
+def _weather_watch():
+    logger.info("Weather every %ds", WEATHER_POLL_SECS)
+    while True:
+        try:
+            _weather["data"] = _weather_fetch()
+        except Exception as e:
+            logger.warning("Weather fetch failed: %s", type(e).__name__)
+        time.sleep(WEATHER_POLL_SECS)
+
+
+def _weather_now():
+    """The latest weather, or None when it is off or older than an hour."""
+    if MOCK_PVS:
+        return {"kind": "cloudy", "code": 2, "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0,
+                "wind_mph": 5.0, "is_day": True, "ts": time.time()}
+    w = _weather["data"]
+    return w if w and time.time() - w["ts"] < 3600 else None
 
 
 def _midstate_watch():
@@ -2743,6 +2803,22 @@ def favicon_png_32():
     return send_file("docs/favicon-32.png", mimetype="image/png")
 
 
+# The spinning house on the Now view: a set of turntable pictures plus a
+# small meta.json (frame count, camera, where each reading points). They are
+# pictures of the owner's home, so they live in the data volume, never in the
+# repo or the image. Without them the dashboard keeps its flow diagram.
+@app.route("/house/<name>")
+def house_asset(name):
+    if not re.fullmatch(r"(n?\d{1,3}\.jpg|meta\.json)", name):
+        return jsonify({"error": "not found"}), 404
+    path = os.path.join(os.path.dirname(DB_PATH) or ".", "house", name)
+    if not os.path.isfile(path):
+        return jsonify({"error": "not found"}), 404
+    resp = send_file(path, mimetype="application/json" if name.endswith(".json") else "image/jpeg")
+    resp.headers["Cache-Control"] = "public, max-age=3600" if name.endswith(".jpg") else "no-cache"
+    return resp
+
+
 @app.route("/apple-touch-icon.png")
 def apple_touch_icon():
     return send_file("docs/apple-touch-icon.png", mimetype="image/png")
@@ -3611,6 +3687,7 @@ def build_now(data, fetched_at=None):
         "grid": {"kw": round(grid, 3), "direction": direction, "source": grid_source},
         "battery": battery,
         "house_sides": sides,
+        "weather": _weather_now(),
         "flow": {"paths": flow, "headline": headline, "self_powered_pct": self_powered},
         "lifetime_kwh": _fnum(mp.get("net_ltea_3phsum_kwh")),
         "electrical": {
@@ -3940,6 +4017,8 @@ if __name__ == "__main__":
         t.start()
         if MIDSTATE_POLL_SECS > 0:
             threading.Thread(target=_midstate_watch, daemon=True).start()
+        if WEATHER_LAT and WEATHER_LON:
+            threading.Thread(target=_weather_watch, daemon=True).start()
         if UTILITY_API_TOKEN and (UTILITY_API_SYNC_HOURS > 0 or UTILITY_API_REFRESH_DAY > 0):
             threading.Thread(target=_uapi_loop, daemon=True).start()
     else:

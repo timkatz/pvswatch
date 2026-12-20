@@ -42,6 +42,8 @@ services:
       - ALERT_STALE_MINS=${ALERT_STALE_MINS:-30}
       - ALERT_BATTERY_PCT=${ALERT_BATTERY_PCT:-20}
       - MIDSTATE_POLL_SECS=${MIDSTATE_POLL_SECS:-60}
+      - WEATHER_LAT=${WEATHER_LAT:-}
+      - WEATHER_LON=${WEATHER_LON:-}
       - OUTAGE_GAP_MINS=${OUTAGE_GAP_MINS:-20}
       # Grid outage tracking: point UPS_LOG_DIR at the host dir holding
       # apcupsd.events (e.g. /var/log). Unset = mounts DATA_DIR, file absent,

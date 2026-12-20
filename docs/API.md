@@ -53,6 +53,10 @@ Battery modes, as the SunStrong app names them: `SELF_CONSUMPTION` is Self-Suppl
     "stale": false,            // true = this refresh had no battery block, showing the last good one
     "mode": "ENERGY_ARBITRAGE", "mode_label": "Cost Savings"
   },
+  "weather": {                 // current weather, for the house picture; null when WEATHER_LAT/LON are unset
+    "kind": "cloudy",          // clear | cloudy | overcast | fog | rain | storm | snow
+    "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0, "wind_mph": 5.0, "is_day": true, "ts": 1777000000
+  },
   "house_sides": {             // home load per 120 V leg; null without per-leg meter data
     "l1_kw": 0.475, "l2_kw": 1.384, "gap_kw": 0.909,
     "balanced": false,         // gap under 0.2 kW
