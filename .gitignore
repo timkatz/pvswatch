@@ -44,3 +44,12 @@ screenshots/
 # The baseline fixtures/history_seed.sqlite is committed; this is the
 # always-fresh override.
 fixtures/history_seed.live.sqlite
+
+# Extra Macs install-mac.sh pushes to
+apple/scripts/.mac-hosts
+
+# Pictures of the owner's house (private; the app shows a blank hero without them)
+apple/Shared/Media.xcassets/House*.imageset/*.jpg
+
+# The 3D model of the owner's house: personal, never published.
+apple/Shared/HouseModel.swift
