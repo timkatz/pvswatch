@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 team=$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Local.xcconfig 2>/dev/null)
 [ -n "$team" ] || { echo "Set DEVELOPMENT_TEAM in Local.xcconfig (copy Example.xcconfig)"; exit 1; }
-build=$(git rev-list --count HEAD)
+# Date-based, so a build can go up without a new commit (the house model is not in git).
+build=$(date +%Y%m%d%H%M)
 xcodegen generate -q
 
 # Upload with the Xcode account; if that fails and an App Store Connect API
