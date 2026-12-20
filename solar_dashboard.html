@@ -53,7 +53,7 @@
     .app-nav a[aria-current="page"] { background: var(--bg-card-hover); color: var(--text); }
     .app-nav .ic { width: 1.2rem; height: 1.3rem; display: inline-flex; align-items: center; justify-content: center; }
     .app-nav .ic svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-    .view[hidden] { display: none; }
+    .view[hidden] { display: none !important; }   /* beats the Now grid below */
     .nav-group {
       font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
       color: var(--text-dim); opacity: 0.7; padding: 0.9rem 0.75rem 0.25rem;
