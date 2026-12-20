@@ -1,34 +1,117 @@
 import Charts
 import SwiftUI
 
-// The SunVault screen: a drawing of the Hub+ and battery cabinets, the
-// mode and backup reserve, the last 24 h, and each unit. All from
-// /api/v1/battery.
+// The SunVault screen, sized to the window: a drawing of the Hub+ and
+// battery cabinets, the numbers, the mode and the backup reserve. The
+// last 24 h and each unit are one tap away. All from /api/v1/battery.
 struct BatteryView: View {
     @Environment(Store.self) private var store
+    @State private var details = false
 
     var body: some View {
-        Page {
-            if let d = store.battery {
-                // Controls first, so mode and reserve are above the fold even
-                // on the folded Duo; the numbers and charts follow.
-                Card { SunVaultIllustration(doc: d).frame(height: 190).frame(maxWidth: 560).frame(maxWidth: .infinity) }
-                ModeCards(doc: d)
-                ReserveCard(doc: d)
-                SectionHead(title: "Right now")
-                Summary(doc: d, sides: store.now?.houseSides)
-                if !d.day.isEmpty { DayCharts(doc: d) }
-                UnitsCard(doc: d)
+        GeometryReader { g in
+            if let d = store.battery, details {
+                BatteryDetails(doc: d) { details = false }
+            } else if let d = store.battery {
+                Group {
+                    if g.size.width >= 700 { wide(d, g.size) } else { narrow(d) }
+                }
+                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 12)
+                .frame(maxWidth: 1100)
+                .frame(width: g.size.width, height: g.size.height)
             } else {
-                EmptyState()
+                EmptyState().frame(width: g.size.width, height: g.size.height)
             }
         }
-        .refreshable { await store.refreshLive() }
+        .background(Theme.bg)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    // One column, nothing to scroll: the drawing takes the spare height.
+    private func narrow(_ d: BatteryDoc) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SunVaultIllustration(doc: d).frame(maxWidth: 560).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minHeight: 120)
+            Summary(doc: d, sides: store.now?.houseSides)
+                .environment(\.statTileHeight, 62).environment(\.tileMinWidth, 96)
+            ModeCards(doc: d)
+            ReserveCard(doc: d, compact: true)
+            DetailsLink(doc: d, showing: $details)
+        }
+    }
+
+    // Drawing (and the day, when it's tall enough) left; controls right.
+    private func wide(_ d: BatteryDoc, _ size: CGSize) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(spacing: 10) {
+                Card { SunVaultIllustration(doc: d).frame(maxWidth: 560).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    .frame(maxHeight: .infinity)
+                if size.height >= 640, !d.day.isEmpty { DayCharts(doc: d) }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Summary(doc: d, sides: store.now?.houseSides)
+                    .environment(\.statTileHeight, 66).environment(\.tileMinWidth, 96)
+                ModeCards(doc: d, forceCompact: true)
+                ReserveCard(doc: d, compact: size.height < 600)
+                DetailsLink(doc: d, showing: $details)
+                Spacer(minLength: 0)
+            }
+            .frame(width: min(400, max(300, size.width * 0.4)))
+        }
     }
 }
 
-// Hub+ on the left, one cabinet per unit, charge level, reserve line, and
-// arrows that show which way energy is moving.
+// Opens the last 24 hours and each unit's numbers: pushed on iPhone, shown
+// in place on the Mac (its window has no navigation bar).
+private struct DetailsLink: View {
+    let doc: BatteryDoc
+    @Binding var showing: Bool
+    var body: some View {
+        #if os(iOS)
+        NavigationLink { BatteryDetails(doc: doc).navigationTitle("SunVault details") } label: { label }
+            .buttonStyle(.plain)
+        #else
+        Button { showing = true } label: { label }.buttonStyle(.plain)
+        #endif
+    }
+    private var label: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "chart.bar.xaxis").foregroundStyle(Theme.dim).frame(width: 24)
+            Text("Last 24 hours & units").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.dim.opacity(0.7))
+        }
+        .padding(.horizontal, 14).frame(height: 46)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct BatteryDetails: View {
+    let doc: BatteryDoc
+    var back: (() -> Void)?
+    var body: some View {
+        Page {
+            if let back {
+                Button(action: back) {
+                    Label("SunVault", systemImage: "chevron.left").font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(Theme.card, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            if !doc.day.isEmpty { DayCharts(doc: doc) }
+            UnitsCard(doc: doc)
+        }
+    }
+}
+
+// The real boxes on the wall, left to right: the PVS gateway, the Hub+, and
+// one SunVault cabinet per unit. All are pale grey enclosures with a darker
+// band and a slim status light near the top. Each cabinet carries a charge
+// gauge with the reserve line; arrows show which way energy is moving.
 private struct SunVaultIllustration: View {
     let doc: BatteryDoc
     @State private var flow: CGFloat = 0
@@ -39,41 +122,71 @@ private struct SunVaultIllustration: View {
         let state = b?.state ?? "idle"
         let gridColor = doc.gridState.kind == "backup" ? Theme.red : doc.gridState.kind == "on_grid" ? Theme.green : Theme.dim
         GeometryReader { g in
-            HStack(alignment: .center, spacing: 18) {
-                // Hub+
-                VStack(spacing: 6) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8).fill(Color(hex: 0x1C2633))
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border, lineWidth: 1.5)
-                        VStack(spacing: 8) {
-                            Text("Hub+").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.dim)
-                            Circle().fill(gridColor).frame(width: 10, height: 10)
-                                .shadow(color: gridColor, radius: 4)
-                            Text(doc.gridState.kind == "backup" ? "backup" : doc.gridState.kind == "on_grid" ? "on grid" : "?")
-                                .font(.system(size: 9)).foregroundStyle(Theme.dim)
-                        }
-                    }
-                    .frame(width: 70, height: g.size.height * 0.45)
-                    Text("Home \(Fmt.kw(doc.homeKw))").font(.caption2).foregroundStyle(Theme.dim)
+            // Real proportions (a SunVault cabinet is about 26 in wide by 63 in
+            // tall), scaled to fit; never stretched to fill the card.
+            let showPvs = g.size.width >= 380 + CGFloat(units.count) * 40
+            let side: CGFloat = showPvs ? 190 : 130
+            let maxW = min(150, (g.size.width - side) / CGFloat(units.count) - 14)
+            let shellH = max(60, min(g.size.height - 38, maxW / 0.42))
+            let unitW = shellH * 0.42
+            let hubH = shellH * 0.5, pvsH = shellH * 0.27
+            HStack(alignment: .bottom, spacing: 14) {
+                if showPvs {
+                    Enclosure(label: "PVS", sub: "gateway", light: Theme.blue)
+                        .frame(width: max(30, pvsH * 0.62), height: pvsH + 38)
+                        .padding(.bottom, shellH * 0.36)
                 }
-                .padding(.bottom, 18)   // cabinets carry two label lines; keep the boxes' centers level
-
-                // Energy moving between the Hub+ and the cabinets
+                Enclosure(label: "Hub+", sub: doc.gridState.kind == "backup" ? "backup" : doc.gridState.kind == "on_grid" ? "on grid" : "unknown",
+                          light: gridColor)
+                    .frame(width: max(40, hubH * 0.56), height: hubH + 38)
+                    .padding(.bottom, shellH * 0.25)
                 FlowArrows(state: state, phase: flow)
-                    .frame(width: 34, height: 40)
-                    .padding(.bottom, 34)   // level with the cabinets' middle, above their labels
-
+                    .frame(width: 34, height: shellH + 38)
                 ForEach(Array(units.enumerated()), id: \.offset) { i, u in
                     Cabinet(soc: u?.soc ?? b?.soc ?? 0, reserve: doc.reserve.value, state: state,
                             label: units.count > 1 ? "Unit \(i + 1)" : "SunVault",
                             sub: u.map { "\(Fmt.kw($0.kw)) · \($0.tempC.map { "\(Int($0))°C" } ?? "")" })
-                        .frame(width: min(110, (g.size.width - 140) / CGFloat(units.count) - 14),
-                               height: g.size.height - 20)
+                        .frame(width: unitW, height: shellH + 38)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear { withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { flow = 1 } }
+    }
+}
+
+// The shared look of the wall boxes: pale body, darker band, status light.
+private struct Shell: View {
+    let light: Color
+    var body: some View {
+        GeometryReader { g in
+            let r = min(12, g.size.width * 0.16)
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: r)
+                    .fill(LinearGradient(colors: [Color(hex: 0xD9DCE1), Color(hex: 0xB4B8BF)], startPoint: .top, endPoint: .bottom))
+                // Status light, in the pale cap above the band.
+                Capsule().fill(Color(hex: 0x2A2C30)).frame(width: g.size.width * 0.34, height: 5)
+                    .overlay(Capsule().fill(light).frame(width: g.size.width * 0.2, height: 2.5).shadow(color: light, radius: 3))
+                    .padding(.top, max(6, g.size.height * 0.045))
+                Rectangle().fill(Color(hex: 0x8B9098))
+                    .frame(height: max(10, g.size.height * 0.085))
+                    .padding(.top, max(16, g.size.height * 0.11))
+            }
+            .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+        }
+    }
+}
+
+private struct Enclosure: View {
+    let label: String
+    let sub: String
+    let light: Color
+    var body: some View {
+        VStack(spacing: 5) {
+            Shell(light: light)
+            Text(label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+            Text(sub).font(.caption2).foregroundStyle(Theme.dim).lineLimit(1).fixedSize()
+        }
     }
 }
 
@@ -85,38 +198,34 @@ private struct Cabinet: View {
     let sub: String?
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
             GeometryReader { g in
-                let h = g.size.height, inner = h - 24
+                let h = g.size.height
+                // The gauge sits in the body, below the band.
+                let top = max(34, h * 0.24), inner = max(10, h - top - 12)
                 ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 14).fill(Color(hex: 0xE9ECEF).opacity(0.08))
-                    RoundedRectangle(cornerRadius: 14).strokeBorder(Color(hex: 0x3A4656), lineWidth: 2)
-                    // charge level
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(LinearGradient(colors: [fillColor.opacity(0.95), fillColor.opacity(0.55)],
-                                             startPoint: .bottom, endPoint: .top))
-                        .frame(height: max(4, inner * min(1, max(0, soc))))
-                        .padding(.horizontal, 12).padding(.bottom, 12)
+                    Shell(light: state == "idle" ? Theme.dim : fillColor)
+                    RoundedRectangle(cornerRadius: 7).fill(Color(hex: 0x1A1B1E))
+                        .frame(height: inner).padding(.horizontal, 10).padding(.bottom, 10)
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(LinearGradient(colors: [fillColor, fillColor.opacity(0.6)], startPoint: .bottom, endPoint: .top))
+                        .frame(height: max(3, (inner - 6) * min(1, max(0, soc))))
+                        .padding(.horizontal, 13).padding(.bottom, 13)
                         .animation(.easeInOut(duration: 0.8), value: soc)
-                    // reserve line
                     if let r = reserve, r > 0 {
-                        VStack(spacing: 2) {
-                            Text("reserve \(Int((r * 100).rounded()))%").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.accent)
-                            Rectangle().fill(Theme.accent).frame(height: 1.5).padding(.horizontal, 6)
+                        VStack(spacing: 1) {
+                            // Short cabinets: just the line, so it doesn't sit on the percentage.
+                            if h >= 150 { Text("reserve \(Int((r * 100).rounded()))%").font(.system(size: 8, weight: .semibold)).foregroundStyle(.white.opacity(0.85)) }
+                            Rectangle().fill(.white.opacity(0.85)).frame(height: 1.5).padding(.horizontal, 10)
                         }
-                        .padding(.bottom, 12 + inner * r - 6)
+                        .padding(.bottom, 13 + (inner - 6) * r - 1)
                     }
-                    // brand strip + percentage
-                    VStack {
-                        Capsule().fill(Color(hex: 0x3A4656)).frame(width: 26, height: 4).padding(.top, 8)
-                        Spacer()
-                        Text(Fmt.pct(soc)).font(.system(size: 20, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white).shadow(radius: 3)
-                        Spacer()
-                    }
+                    Text(Fmt.pct(soc)).font(.system(size: min(22, max(13, inner * 0.3)), weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 3)
+                        .padding(.bottom, 10 + inner / 2 - 11)
                 }
             }
-            Text(label).font(.caption.weight(.semibold))
+            Text(label).font(.caption.weight(.semibold)).lineLimit(1)
             Text(sub ?? " ").font(.caption2).foregroundStyle(Theme.dim).lineLimit(1)
         }
     }
@@ -172,8 +281,10 @@ struct ModeCards: View {
     @Environment(Store.self) private var store
     let doc: BatteryDoc
     // Cards need ~240 pt each for their descriptions; below that, the picker.
+    /// A side column: always the three buttons.
+    var forceCompact = false
     @State private var width: CGFloat = 0
-    private var compact: Bool { width > 0 && width < 740 }
+    private var compact: Bool { forceCompact || (width > 0 && width < 740) }
 
     var body: some View {
         SectionHead(title: "Battery mode", trailing: store.modeMessage)
@@ -192,8 +303,7 @@ struct ModeCards: View {
                     } label: {
                         Text(o.label).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity).padding(.vertical, 9)
-                            .background(on ? Theme.accent : Theme.card, in: Capsule())
-                            .overlay(Capsule().strokeBorder(on ? Theme.accent : Theme.border))
+                            .background(on ? Theme.tint : Theme.card, in: Capsule())
                             .foregroundStyle(on ? Color.black : Theme.text)
                     }
                     .buttonStyle(.plain)
@@ -217,7 +327,7 @@ struct ModeCards: View {
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: on ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(on ? Theme.accent : Theme.dim).font(.title3)
+                            .foregroundStyle(on ? Theme.tint : Theme.dim).font(.title3)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(o.label).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                             Text(o.description).font(.caption).foregroundStyle(Theme.dim)
@@ -227,8 +337,8 @@ struct ModeCards: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? Theme.accent : Theme.border, lineWidth: on ? 1.5 : 1))
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(on ? Theme.tint : Theme.border, lineWidth: on ? 1.5 : 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -241,28 +351,41 @@ struct ModeCards: View {
 struct ReserveCard: View {
     @Environment(Store.self) private var store
     let doc: BatteryDoc
+    /// Fit-to-screen layouts: no explanation under the slider.
+    var compact = false
     @State private var draft: Double?
 
     var body: some View {
         let current = (doc.reserve.value ?? 0) * 100
         let value = draft ?? current
-        Card(title: "Backup reserve", trailing: store.reserveMessage) {
+        Card(title: compact ? nil : "Backup reserve", trailing: compact ? nil : store.reserveMessage) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(Int(value.rounded()))%").font(.system(size: 26, weight: .heavy, design: .rounded))
-                Text("kept for outages").font(.caption).foregroundStyle(Theme.dim)
-                Spacer()
+                if compact {
+                    // One row: label, what it's for (or the last result), and the number.
+                    CardLabel("Backup reserve")
+                    Text(store.reserveMessage ?? "kept for outages").font(.caption).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer()
+                    Text("\(Int(value.rounded()))%").font(.system(size: 20, weight: .medium)).monospacedDigit()
+                } else {
+                    Text("\(Int(value.rounded()))%").font(.system(size: 26, weight: .medium))
+                    Text("kept for outages").font(.caption).foregroundStyle(Theme.dim)
+                    Spacer()
+                }
                 if let draft, Int(draft.rounded()) != Int(current.rounded()) {
                     Button("Set \(Int(draft.rounded()))%") {
                         Task { await store.setReserve(pct: Int(draft.rounded())); self.draft = nil }
                     }
-                    .buttonStyle(.borderedProminent).tint(Theme.accent).foregroundStyle(.black)
+                    .buttonStyle(.borderedProminent).tint(Theme.tint).foregroundStyle(.black)
+                    .controlSize(compact ? .small : .regular)
                     .disabled(store.reserveBusy)
                 }
             }
             Slider(value: Binding(get: { value }, set: { draft = $0 }),
                    in: doc.reserve.min * 100...doc.reserve.max * 100, step: 5)
-            Text("In Self-Supply and Cost Savings the battery stops discharging at this level, so it's there when the grid goes down.")
-                .font(.caption).foregroundStyle(Theme.dim)
+            if !compact {
+                Text("In Self-Supply and Cost Savings the battery stops discharging at this level, so it's there when the grid goes down.")
+                    .font(.caption).foregroundStyle(Theme.dim)
+            }
         }
     }
 }

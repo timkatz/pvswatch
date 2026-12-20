@@ -2,34 +2,106 @@ import Charts
 import SwiftUI
 
 // ── History ──────────────────────────────────────────────────────────
+// Fits the screen: the period, its totals, and charts that take the rest.
 struct HistoryView: View {
     @Environment(Store.self) private var store
-    private let ranges = [("6h", "6H"), ("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D")]
-    // Calendar ranges, in the server's local timezone (weeks start Sunday).
-    private let calendar = [("today", "Today"), ("yesterday", "Yday"), ("wtd", "WTD"), ("lastweek", "Last wk"),
-                            ("mtd", "MTD"), ("lastmonth", "Last mo"), ("ytd", "YTD")]
 
     var body: some View {
         @Bindable var store = store
-        Page {
-            Picker("Range", selection: $store.historyRange) {
-                ForEach(ranges, id: \.0) { Text($0.1).tag($0.0) }
+        GeometryReader { g in
+            let short = g.size.height < 460
+            VStack(spacing: 10) {
+                PeriodBar(period: $store.historyPeriod, oneLine: g.size.width >= 620)
+                if let h = store.history, !h.readings.isEmpty {
+                    if let t = h.periodTotals {
+                        Totals(t: t)
+                            .environment(\.statTileHeight, 62)
+                            .environment(\.tileMinWidth, 110)   // 4 across when there's room, else 2×2
+                    }
+                    Card(title: "Power") {
+                        PowerChart(history: h, outages: store.outages?.outages ?? []).frame(maxHeight: .infinity)
+                    }
+                    .frame(maxHeight: .infinity)
+                    if !short, h.readings.contains(where: { $0.batterySoc != nil }) {
+                        Card(title: "Battery charge") { SocChart(history: h).frame(maxHeight: .infinity) }
+                            .frame(height: min(200, max(120, g.size.height * 0.22)))
+                    }
+                } else if store.history != nil, !store.historyLoading {
+                    VStack(spacing: 8) {
+                        Image(systemName: "calendar.badge.exclamationmark").font(.largeTitle).foregroundStyle(Theme.dim)
+                        Text("No readings for this period").foregroundStyle(Theme.dim)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    EmptyState()
+                }
             }
-            .pickerStyle(.segmented)
-            Picker("Period", selection: $store.historyRange) {
-                ForEach(calendar, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .pickerStyle(.segmented)
+            .opacity(store.historyLoading ? 0.55 : 1)
+            .animation(.easeOut(duration: 0.2), value: store.historyLoading)
+            .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 12)
+            .frame(maxWidth: 1100)
+            .frame(width: g.size.width, height: g.size.height)
+        }
+        .background(Theme.bg)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
 
-            if let h = store.history {
-                if let t = h.periodTotals { Totals(t: t) }
-                Card(title: "Power") { PowerChart(history: h, outages: store.outages?.outages ?? []).frame(height: 260) }
-                Card(title: "Battery charge") { SocChart(history: h).frame(height: 140) }
-            } else {
-                EmptyState()
+// Day / Week / Month / Year, and arrows to step back through earlier ones.
+struct PeriodBar: View {
+    @Binding var period: HistoryPeriod
+    /// Wide screens: the unit picker and the stepper share a row.
+    var oneLine = false
+
+    var body: some View {
+        if oneLine {
+            HStack(spacing: 16) { units.frame(width: 320); Spacer(minLength: 0); stepper.frame(width: 300) }
+        } else {
+            VStack(spacing: 8) { units; stepper }
+        }
+    }
+
+    private var units: some View {
+        HStack(spacing: 4) {
+            ForEach(HistoryUnit.allCases) { u in
+                let on = period.unit == u
+                Button { period = HistoryPeriod(unit: u) } label: {
+                    Text(u.label).font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity).frame(height: 32)
+                        .foregroundStyle(on ? Color.black : Theme.dim)
+                        .background(on ? Theme.tint : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .refreshable { await store.loadHistory() }
+        .padding(3)
+        .background(Theme.card, in: Capsule())
+    }
+
+    private var stepper: some View {
+        HStack {
+            arrow("chevron.left", "Earlier") { period.back += 1 }
+            Spacer(minLength: 4)
+            Text(period.title).font(.subheadline.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            arrow("chevron.right", "Later") { period.back -= 1 }
+                .disabled(period.back == 0).opacity(period.back == 0 ? 0.3 : 1)
+        }
+    }
+
+    private func arrow(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.footnote.weight(.bold)).foregroundStyle(Theme.text)
+                .frame(width: 44, height: 32)
+                .background(Theme.card, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
     }
 }
 
@@ -41,7 +113,7 @@ private struct Totals: View {
             Tile(icon: "house.fill", label: "Home", value: Fmt.kwh(t.homeKwh), color: Theme.home)
             Tile(icon: "bolt.horizontal.fill", label: "Grid", value: Fmt.kwh(abs(t.gridNetKwh ?? 0)),
                  sub: (t.gridNetKwh ?? 0) >= 0 ? "imported" : "exported", color: Theme.grid)
-            Tile(icon: "leaf.fill", label: "Independence",
+            Tile(icon: "leaf.fill", label: "Self-powered",
                  value: t.independencePct.map { "\(Int($0.rounded()))%" } ?? "—",
                  sub: t.savingsDollars.map { Fmt.money($0, cents: true) + " saved" }, color: Theme.green)
         }
@@ -443,25 +515,61 @@ struct PanelsView: View {
     @State private var selected: Now.Panel?
 
     var body: some View {
-        Page {
+        GeometryReader { g in
             if let p = store.now?.panels {
-                SectionHead(title: p.summary, trailing: p.errors > 0 ? "\(p.errors) in error" : nil)
-                if p.mode == "night" {
-                    Card { Label("Panels are offline after dark — powerline comms need daylight. This is normal.", systemImage: "moon.stars")
-                        .font(.footnote).foregroundStyle(Theme.cyan) }
-                } else if p.mode == "comms_error" {
-                    Card { Label("No communication with the inverters. Check the PVS.", systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(Theme.red) }
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
-                    ForEach(p.items) { item in
-                        Button { selected = item } label: { PanelCell(p: item) }.buttonStyle(.plain)
+                let items = p.items
+                let live = items.compactMap { $0.status == "ok" ? $0.w : nil }
+                let total = live.reduce(0, +), peak = max(live.max() ?? 0, 1)
+                let life = items.compactMap(\.lifetimeKwh).reduce(0, +)
+                let wide = g.size.width >= 700
+                VStack(alignment: .leading, spacing: 14) {
+                    // The headline: what the whole roof is doing.
+                    HStack(alignment: .lastTextBaseline, spacing: 10) {
+                        Text(Fmt.kw(total / 1000)).font(.system(size: wide ? 44 : 34, weight: .medium)).monospacedDigit()
+                        Text(p.mode == "night" ? "asleep for the night" : "from \(live.count) of \(items.count) panels")
+                            .font(.subheadline).foregroundStyle(Theme.dim)
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 8) {
+                        StatTile(label: "Best panel", value: live.isEmpty ? "—" : "\(Int(peak)) W", sub: nil)
+                        StatTile(label: "Average", value: live.isEmpty ? "—" : "\(Int(total / Double(live.count))) W", sub: nil)
+                        StatTile(label: "Lifetime", value: Fmt.kwh(life), sub: nil)
+                        if p.errors > 0 { StatTile(label: "In error", value: "\(p.errors)", sub: nil) }
+                    }
+                    .environment(\.statTileHeight, 62)
+                    if p.mode == "comms_error" {
+                        Label("No communication with the inverters. Check the PVS.", systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(Theme.red)
+                    }
+                    // The array: every panel drawn as a panel, glowing by how
+                    // hard it's working, sized so they all fit with no scroll.
+                    GeometryReader { r in
+                        let n = max(items.count, 1), gap: CGFloat = 8
+                        // Pick the column count that gives the biggest tiles (each 5:6).
+                        let cols = (1...n).max { a, b in
+                            func side(_ c: Int) -> CGFloat {
+                                let rows = CGFloat((n + c - 1) / c)
+                                return min((r.size.width - gap * CGFloat(c - 1)) / CGFloat(c), ((r.size.height - gap * (rows - 1)) / rows) * 5 / 6)
+                            }
+                            return side(a) < side(b)
+                        } ?? 1
+                        let rows = CGFloat((n + cols - 1) / cols)
+                        let tw = min(150, (r.size.width - gap * CGFloat(cols - 1)) / CGFloat(cols), ((r.size.height - gap * (rows - 1)) / rows) * 5 / 6)
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tw), spacing: gap), count: cols), spacing: gap) {
+                            ForEach(items) { item in
+                                Button { selected = item } label: { PanelCell(p: item, peak: peak).frame(width: tw, height: tw * 6 / 5) }
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
+                .padding(.horizontal, wide ? 24 : 14).padding(.vertical, 12)
             } else {
                 EmptyState()
             }
         }
+        .background(Theme.bg)
         .appModal(item: $selected) { PanelDetail(panel: $0) { selected = nil } }
         // `-panel <serial>` launch argument (development) opens one panel.
         .onChange(of: store.now?.panels.count, initial: true) { _, _ in
@@ -471,21 +579,43 @@ struct PanelsView: View {
     }
 }
 
+// One solar panel: dark glass with its cell lines, lit from below by how
+// much it's making compared with the best panel right now.
 private struct PanelCell: View {
     let p: Now.Panel
+    let peak: Double
     var body: some View {
-        VStack(spacing: 3) {
-            Text(p.status == "ok" ? "\(Int(p.w ?? 0)) W" : p.status == "idle" ? "Idle" : "Error")
-                .font(.system(size: 17, weight: .bold, design: .rounded))
-                .foregroundStyle(p.status == "error" ? Theme.red : p.status == "idle" ? Theme.dim : Theme.text)
-            if let t = p.tempC, p.status == "ok" { Text("\(Int(t))°C").font(.caption2).foregroundStyle(Theme.dim) }
-            Text(String(p.serial.suffix(6))).font(.system(size: 9)).foregroundStyle(Theme.dim)
-            if let l = p.lifetimeKwh { Text(Fmt.kwh(l)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.accent) }
+        let share = p.status == "ok" ? min(1, max(0, (p.w ?? 0) / peak)) : 0
+        let tint = p.status == "error" ? Theme.red : Theme.accent
+        GeometryReader { g in
+            let small = g.size.width < 74
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(LinearGradient(colors: [Color(hex: 0x16202E), Color(hex: 0x0A0E15)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                // Output, as light rising from the bottom edge.
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(LinearGradient(colors: [tint.opacity(0.55 * share), tint.opacity(0.04 * share)], startPoint: .bottom, endPoint: .top))
+                // Cell lines.
+                Path { path in
+                    for i in 1..<4 { let x = g.size.width * CGFloat(i) / 4; path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: g.size.height)) }
+                    for i in 1..<6 { let y = g.size.height * CGFloat(i) / 6; path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: g.size.width, y: y)) }
+                }
+                .stroke(.white.opacity(0.06), lineWidth: 0.5)
+                VStack(spacing: 2) {
+                    Text(p.status == "ok" ? "\(Int(p.w ?? 0)) W" : p.status == "idle" ? "Idle" : "Error")
+                        .font(.system(size: small ? 13 : 17, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(p.status == "error" ? Theme.red : p.status == "idle" ? Theme.dim : Theme.text)
+                    if let l = p.lifetimeKwh, !small {
+                        Text(Fmt.kwh(l)).font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.dim)
+                    }
+                    if g.size.height >= 110 { Text(String(p.serial.suffix(6))).font(.system(size: 9)).foregroundStyle(Theme.dim.opacity(0.7)) }
+                }
+                .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.status == "error" ? Theme.red.opacity(0.6) : p.low ? Theme.accent.opacity(0.7) : Color(hex: 0x2A3442)))
         }
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.status == "error" ? Theme.red.opacity(0.5) : p.low ? Theme.accent.opacity(0.6) : Theme.border))
+        .accessibilityElement(children: .combine)
     }
 }
 

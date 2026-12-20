@@ -10,7 +10,7 @@ struct PvsWatchApp: App {
             RootView()
                 .environment(store)
                 .preferredColorScheme(.dark)
-                .tint(Theme.accent)
+                .tint(Theme.tint)
         }
         .onChange(of: phase) { _, p in
             if p == .active { store.start(); Task { await store.refreshAll() } } else { store.stop() }
@@ -40,6 +40,10 @@ struct RootView: View {
             let p = posture(crease)
             layout(p, crease: crease, size: geo.size)
                 .animation(.snappy, value: p)
+                // Rows on Now jump to a section: the tab when folded or flat, the other leaf when half-open.
+                .environment(\.openSection) { s in
+                    if p == .book || p == .laptop { detail = s } else { section = s }
+                }
                 .onChange(of: p, initial: true) { _, p in if p == .book || p == .laptop { lastHalf = p } }
         }
         .ignoresSafeArea(.keyboard)
@@ -127,14 +131,14 @@ struct BatteryDeck: View {
     }
 }
 
-// Laptop posture's upright leaf: the diagram and the breakdown side by side.
+// Laptop posture's upright leaf: the house and the breakdown side by side.
 struct LaptopFlow: View {
     @Environment(Store.self) private var store
     var body: some View {
         Group {
             if let n = store.now {
                 HStack(alignment: .center, spacing: 16) {
-                    FlowDiagram(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    HouseHero(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
                     FlowLegend(now: n, compact: true).frame(width: 240)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)

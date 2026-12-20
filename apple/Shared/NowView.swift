@@ -1,7 +1,13 @@
+import SceneKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Jumps to another section (the tab bar, sidebar or Duo detail leaf).
+    @Entry var openSection: (AppSection) -> Void = { _ in }
+}
+
 // Now never scrolls: everything is sized to the screen, folded or open.
-// The diagram takes whatever height is left after the fixed rows.
+// The house takes whatever height is left after the fixed rows.
 struct NowView: View {
     @Environment(Store.self) private var store
 
@@ -9,13 +15,12 @@ struct NowView: View {
         GeometryReader { g in
             if let n = store.now {
                 Group {
-                    if g.size.width >= 760 { wide(n, g.size) }
-                    // Side by side only when too short to stack (folded Duo in
-                    // landscape); a mid-size window stacks with a bigger diagram.
+                    if g.size.width >= 700 { wide(n, g.size) }
+                    // Side by side only when too short to stack (folded Duo in landscape).
                     else if g.size.width > g.size.height && g.size.height < 460 { short(n, g.size) }
-                    else { narrow(n) }
+                    else { narrow(n, g.size) }
                 }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 12)
                 .frame(width: g.size.width, height: g.size.height)
             } else {
                 EmptyState().frame(width: g.size.width, height: g.size.height)
@@ -28,69 +33,295 @@ struct NowView: View {
     }
 
     // Folded Duo, open portrait, a Duo half: one column.
-    private func narrow(_ n: Now) -> some View {
+    private func narrow(_ n: Now, _ size: CGSize) -> some View {
         VStack(spacing: 10) {
             StatusStrip(now: n)
-            PowerTiles(now: n)
-                .environment(\.statTileHeight, 66)
-                .environment(\.tileMinWidth, 110)   // 4 across when there's room, else 2×2
-            Card(title: "Energy flow", trailing: n.flow.selfPoweredPct.map { "\(Int($0))% self-powered" }) {
-                FlowDiagram(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
-                Text(n.flow.headline).font(.caption).foregroundStyle(Theme.dim)
-                    .lineLimit(2).frame(maxWidth: .infinity)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxHeight: .infinity)
-            if let t = store.today { TodayStrip(t: t, y: store.yesterday) }
+            HouseHero(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(n.flow.headline).font(.footnote).foregroundStyle(Theme.dim)
+                .lineLimit(2).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            // Rows need ~230 pt; a short leaf gets the one-line strip instead.
+            if size.height >= 560 { TodayRows(now: n, t: store.today, y: store.yesterday) }
+            else if let t = store.today { TodayStrip(t: t, y: store.yesterday) }
         }
     }
 
-    // Small and wide (folded Duo in landscape): too short for one column,
-    // so diagram left; status, tiles and today right.
+    // Small and wide (folded Duo in landscape): house left; status and today right.
     private func short(_ n: Now, _ size: CGSize) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Card {
-                FlowDiagram(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxHeight: .infinity)
+        HStack(alignment: .top, spacing: 12) {
+            HouseHero(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
             VStack(spacing: 8) {
                 StatusStrip(now: n, compact: true)
-                PowerTiles(now: n)
-                    .environment(\.statTileHeight, 66)
-                    .environment(\.tileMinWidth, 110)
                 if let t = store.today { TodayGrid(t: t, y: store.yesterday, compact: true).frame(maxHeight: .infinity) } else { Spacer(minLength: 0) }
             }
-            .frame(width: size.width * 0.44)
+            .frame(width: size.width * 0.42)
         }
     }
 
-    // Open landscape, Mac: diagram left; status, tiles, breakdown and today
-    // right. Both columns fill the height and end level.
+    // Open landscape, Mac: house left; status, today and the breakdown right.
+    // What the right column shows depends on how tall the window is.
     private func wide(_ n: Now, _ size: CGSize) -> some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                Card(title: "Energy flow", trailing: n.fetchedAt.map { "live · " + Fmt.time($0) }) {
-                    FlowDiagram(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .frame(maxHeight: .infinity)
-                VStack(spacing: 10) {
-                    StatusStrip(now: n)
-                    PowerTiles(now: n)
-                        .environment(\.statTileHeight, 84)
-                        .environment(\.tileMinWidth, 120)
-                    Card { FlowLegend(now: n, compact: true) }
-                    // Today takes the rest of the column, so it ends level with the diagram.
-                    if let t = store.today { TodayGrid(t: t, y: store.yesterday).frame(maxHeight: .infinity) } else { Spacer(minLength: 0) }
-                }
-                .frame(width: min(420, max(300, size.width * 0.4)))
+        HStack(alignment: .top, spacing: 20) {
+            VStack(spacing: 8) {
+                HouseHero(now: n).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(n.flow.headline).font(.footnote).foregroundStyle(Theme.dim).lineLimit(1)
             }
-            .frame(maxHeight: .infinity)
+            VStack(spacing: 10) {
+                StatusStrip(now: n, compact: size.height < 420)
+                if size.height >= 420 {
+                    TodayRows(now: n, t: store.today, y: store.yesterday)
+                    if size.height >= 640 { Card { FlowLegend(now: n, compact: true) } }
+                    Spacer(minLength: 0)
+                } else if let t = store.today {
+                    TodayGrid(t: t, y: store.yesterday, compact: true).frame(maxHeight: .infinity)
+                } else { Spacer(minLength: 0) }
+            }
+            .frame(width: min(400, max(290, size.width * 0.36)))
         }
     }
 }
 
-// Today as a 2×2 card that fills spare height (wide layout), each value
-// with yesterday's underneath.
+// The house, with each power reading pinned to where it happens: solar on
+// the back wing's roof, the battery behind the house, home at the front
+// door, and the grid at the street. A dot runs along a reading's line while
+// power is moving. Drag (or swipe) sideways to walk around the house.
+struct HouseHero: View {
+    let now: Now
+    /// The orbit angle, kept between launches. 0.6 = front, a little from the left.
+    @AppStorage("houseYaw") private var savedYaw = -0.6
+    @State private var house = HouseScene(yaw: -0.6)
+    @State private var dragStart: Double?
+    @State private var coast: Task<Void, Never>?
+
+    /// Light the model for a moment and the current weather.
+    private func relight(_ date: Date) {
+        // `-weather <kind>` launch argument (development) pins the weather.
+        let pinned: String? = UserDefaults.standard.string(forKey: "weather")
+        let kind: String = pinned ?? now.weather?.kind ?? "clear"
+        let floors: [String: Double] = ["cloudy": 0.4, "overcast": 0.85, "fog": 0.9, "rain": 0.9, "storm": 1, "snow": 0.9]
+        let live: Double = pinned == nil ? (now.weather?.cloudPct ?? 0) / 100 : 0
+        HouseModel.light(house.scene, at: date, cloud: max(floors[kind] ?? 0, live), wet: kind)
+    }
+    /// Changes when the weather does, so the light is redone at once.
+    private var weatherKey: String {
+        let w = now.weather
+        return (w?.kind ?? "") + String(Int((w?.cloudPct ?? 0) / 10))
+    }
+    private static let fade: [Gradient.Stop] = [.init(color: .clear, location: 0), .init(color: .black, location: 0.1),
+                                                .init(color: .black, location: 0.9), .init(color: .clear, location: 1)]
+
+    private struct Callout: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        let color: Color
+        let point: SIMD3<Double>
+        /// +1 = toward the house, −1 = away from it, 0 = nothing moving.
+        let flow: Double
+    }
+
+    private var callouts: [Callout] {
+        let b = now.battery
+        let exporting = now.grid.direction == "exporting", balanced = now.grid.direction == "balanced"
+        return [
+            Callout(id: "solar", label: "SOLAR", value: Fmt.kw(now.solarKw), color: Theme.solar,
+                    point: HouseModel.Anchor.solar, flow: now.solarKw > 0.01 ? 1 : 0),
+            Callout(id: "battery", label: b?.soc == nil ? "BATTERY" : "BATTERY · \(Fmt.pct(b?.soc))", value: Fmt.kw(b?.kw),
+                    color: Theme.battery, point: HouseModel.Anchor.battery,
+                    flow: b?.state == "discharging" ? 1 : b?.state == "charging" ? -1 : 0),
+            Callout(id: "grid", label: balanced ? "GRID" : "GRID · \(exporting ? "OUT" : "IN")",
+                    value: balanced ? "0.0 kW" : Fmt.kw(now.grid.kw), color: exporting ? Theme.green : Theme.grid,
+                    point: HouseModel.Anchor.grid, flow: balanced ? 0 : exporting ? -1 : 1),
+            Callout(id: "home", label: "HOME", value: Fmt.kw(now.homeKw), color: Theme.home,
+                    point: HouseModel.Anchor.home, flow: now.homeKw > 0.01 ? 1 : 0),
+        ]
+    }
+
+    /// Keep spinning after a flick, slowing to a stop.
+    private func glide(_ velocity: Double) {
+        coast?.cancel()
+        coast = Task { @MainActor in
+            var v = velocity
+            while abs(v) > 0.02, !Task.isCancelled {
+                house.yaw += v / 60
+                v *= 0.94
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            savedYaw = house.yaw
+        }
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            // A 4:3 stage; the lot stays inside it at every angle.
+            let w = min(g.size.width, g.size.height * 4 / 3), h = w * 3 / 4
+            let ox = (g.size.width - w) / 2, oy = (g.size.height - h) / 2
+            let big = w >= 560
+            let yaw = house.yaw
+            // Each label goes above or below, whichever its spot is nearer;
+            // then they're spread so no two sit on top of each other.
+            let placed: [(c: Callout, a: CGPoint, above: Bool, x: CGFloat)] = {
+                let pts = callouts.map { c -> (Callout, CGPoint) in
+                    let p = HouseModel.project(c.point, yaw: yaw, size: CGSize(width: w, height: h))
+                    return (c, CGPoint(x: ox + p.x, y: oy + p.y))
+                }
+                let ranked = pts.sorted { $0.1.y < $1.1.y }
+                var out: [(c: Callout, a: CGPoint, above: Bool, x: CGFloat)] = []
+                for (row, above) in [(Array(ranked.prefix(2)), true), (Array(ranked.suffix(2)), false)] {
+                    let r = row.sorted { $0.1.x < $1.1.x }
+                    let gap: CGFloat = big ? 150 : 108
+                    var xs = r.map { min(max($0.1.x, 50), g.size.width - 50) }
+                    if xs.count == 2, xs[1] - xs[0] < gap {
+                        let mid = min(max((xs[0] + xs[1]) / 2, 50 + gap / 2), g.size.width - 50 - gap / 2)
+                        xs = [mid - gap / 2, mid + gap / 2]
+                    }
+                    for (i, e) in r.enumerated() { out.append((e.0, e.1, above, xs[i])) }
+                }
+                return out
+            }()
+            let topY = max(22, oy + h * 0.06), botY = min(g.size.height - 22, oy + h * 0.94)
+            ZStack {
+                SceneView(scene: house.scene, pointOfView: house.camera, options: [], antialiasingMode: .multisampling4X)
+                    .frame(width: w, height: h)
+                    // Soft edges, so the lot's corners melt away as it turns.
+                    .mask(LinearGradient(stops: Self.fade, startPoint: .leading, endPoint: .trailing))
+                    .mask(LinearGradient(stops: Self.fade, startPoint: .top, endPoint: .bottom))
+                    .position(x: g.size.width / 2, y: g.size.height / 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                ForEach(placed, id: \.c.id) { e in
+                    let half: CGFloat = big ? 26 : 21
+                    let y = e.above ? topY : botY
+                    Leader(from: CGPoint(x: e.x, y: e.above ? y + half : y - half), to: e.a, color: e.c.color, flow: e.c.flow)
+                    VStack(spacing: 1) {
+                        Text(e.c.value).font(.system(size: big ? 22 : 17, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(Theme.text)
+                        Text(e.c.label).font(.system(size: big ? 10.5 : 9, weight: .semibold)).tracking(0.8)
+                            .foregroundStyle(Theme.dim)
+                    }
+                    .lineLimit(1).fixedSize()
+                    .position(x: e.x, y: y)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { v in
+                        coast?.cancel()
+                        if dragStart == nil { dragStart = house.yaw }
+                        // Dragging right turns the house to the right, like a turntable.
+                        house.yaw = (dragStart ?? 0) - Double(v.translation.width) / Double(w) * 3.2
+                    }
+                    .onEnded { v in
+                        dragStart = nil
+                        glide(-Double(v.velocity.width) / Double(w) * 3.2)
+                    }
+            )
+            .accessibilityAction(named: "Turn right") { withAnimation { house.yaw -= .pi / 4 }; savedYaw = house.yaw }
+            .accessibilityAction(named: "Turn left") { withAnimation { house.yaw += .pi / 4 }; savedYaw = house.yaw }
+            .help("Drag to spin the house")
+        }
+        // The light follows the clock and the weather: check every minute,
+        // and at once when the weather changes.
+        .task(id: weatherKey) {
+            // `-hour <0–24>` launch argument (development) pins the time of day.
+            let pinned = UserDefaults.standard.string(forKey: "hour").flatMap(Double.init)
+            while !Task.isCancelled {
+                let date = pinned.map { Calendar.current.startOfDay(for: .now).addingTimeInterval($0 * 3600) } ?? .now
+                SCNTransaction.begin(); SCNTransaction.animationDuration = 1.5
+                relight(date)
+                SCNTransaction.commit()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        // `-yaw <radians>` launch argument (development) picks the starting angle.
+        .onAppear { house.yaw = UserDefaults.standard.string(forKey: "yaw").flatMap(Double.init) ?? savedYaw }
+    }
+}
+
+// A thin line from a label to its spot on the house, a dot where it lands,
+// and a bead that travels the way the power is going.
+private struct Leader: View {
+    let from: CGPoint
+    let to: CGPoint
+    let color: Color
+    let flow: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Path { $0.move(to: from); $0.addLine(to: to) }
+                .stroke(LinearGradient(colors: [Color.white.opacity(0.5), color.opacity(flow == 0 ? 0.35 : 0.9)],
+                                       startPoint: UnitPoint(x: 0.5, y: from.y < to.y ? 0 : 1),
+                                       endPoint: UnitPoint(x: 0.5, y: from.y < to.y ? 1 : 0)),
+                        lineWidth: 1)
+            Circle().fill(color).frame(width: 7, height: 7)
+                .shadow(color: color.opacity(flow == 0 ? 0 : 0.9), radius: 5)
+                .position(to)
+            if flow != 0, !reduceMotion {
+                TimelineView(.animation) { tl in
+                    let t = tl.date.timeIntervalSinceReferenceDate
+                    let f = (t * 0.45).truncatingRemainder(dividingBy: 1)
+                    let p = flow > 0 ? f : 1 - f
+                    Circle().fill(color).frame(width: 4, height: 4)
+                        .shadow(color: color, radius: 3)
+                        .opacity(min(1, min(f, 1 - f) * 5))
+                        .position(x: from.x + (to.x - from.x) * p, y: from.y + (to.y - from.y) * p)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// Today as a short list, each row opening the screen with the detail.
+struct TodayRows: View {
+    @Environment(\.openSection) private var open
+    let now: Now
+    let t: History.Totals?
+    let y: History.Totals?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row("chart.xyaxis.line", "Energy", t.map { "\(Fmt.kwh($0.solarKwh)) made · \(Fmt.kwh($0.homeKwh)) used today" }, .history)
+            line
+            row("leaf", "Impact", t.map { "\(pct($0)) self-powered today" + (y.map { " · \(pct($0)) yesterday" } ?? "") }, .history)
+            line
+            row("dollarsign.circle", "Savings", t.map { "\(Fmt.money($0.savingsDollars, cents: true)) saved today" + (y.map { " · \(Fmt.money($0.savingsDollars, cents: true)) yesterday" } ?? "") }, .money)
+            line
+            row("battery.75percent", "SunVault", battery, .battery)
+        }
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+    }
+
+    private var battery: String? {
+        guard let b = now.battery else { return nil }
+        return [Fmt.pct(b.soc), b.modeLabel, b.backupMin.map { Fmt.backup($0) + " backup" }].compactMap { $0 }.joined(separator: " · ")
+    }
+    private func pct(_ t: History.Totals) -> String { t.independencePct.map { "\(Int($0.rounded()))%" } ?? "—" }
+    private var line: some View { Rectangle().fill(Theme.border).frame(height: 1).padding(.leading, 50) }
+
+    private func row(_ icon: String, _ title: String, _ sub: String?, _ to: AppSection) -> some View {
+        Button { open(to) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 16)).foregroundStyle(Theme.dim).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.text)
+                    Text(sub ?? "—").font(.caption).foregroundStyle(Theme.dim).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.dim.opacity(0.7))
+            }
+            .padding(.horizontal, 14).frame(height: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// Today as a 2×2 card that fills spare height, each value with
+// yesterday's underneath.
 struct TodayGrid: View {
     let t: History.Totals
     let y: History.Totals?
@@ -104,7 +335,7 @@ struct TodayGrid: View {
                     item("Home", Fmt.kwh(t.homeKwh), y.map { Fmt.kwh($0.homeKwh) }, Theme.text)
                 }
                 GridRow {
-                    item("Independence", pct(t), y.map(pct), Theme.text)
+                    item("Self-powered", pct(t), y.map(pct), Theme.text)
                     item("Saved", Fmt.money(t.savingsDollars, cents: true), y.map { Fmt.money($0.savingsDollars, cents: true) }, Theme.green)
                 }
             }
@@ -115,38 +346,36 @@ struct TodayGrid: View {
     private func item(_ label: String, _ value: String, _ yesterday: String?, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased()).font(.system(size: compact ? 8.5 : 9.5, weight: .semibold)).tracking(0.5).foregroundStyle(Theme.dim)
-            Text(value).font(.system(size: compact ? 17 : 26, weight: .heavy, design: .rounded)).monospacedDigit()
+            Text(value).font(.system(size: compact ? 17 : 26, weight: .medium)).monospacedDigit()
                 .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.7)
             if let yesterday {
                 Text("Yesterday " + yesterday).font(.system(size: compact ? 9 : 11, weight: .medium)).monospacedDigit()
                     .foregroundStyle(Theme.dim).lineLimit(1).minimumScaleFactor(0.7)
             }
         }
-        // Rows share the card's height evenly, each one a soft panel.
         .padding(compact ? 7 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(Theme.bg.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
-// Today in one slim row: solar, home, independence, saved, with
+// Today in one slim row: solar, home, self-powered, saved, with
 // yesterday's numbers in small type underneath.
 struct TodayStrip: View {
     let t: History.Totals
     let y: History.Totals?
     var body: some View {
         HStack(spacing: 0) {
-            item("Solar today", Fmt.kwh(t.solarKwh), y.map { Fmt.kwh($0.solarKwh) }, Theme.solar)
+            item("Solar today", Fmt.kwh(t.solarKwh), y.map { Fmt.kwh($0.solarKwh) }, Theme.text)
             divider
-            item("Home today", Fmt.kwh(t.homeKwh), y.map { Fmt.kwh($0.homeKwh) }, Theme.home)
+            item("Home today", Fmt.kwh(t.homeKwh), y.map { Fmt.kwh($0.homeKwh) }, Theme.text)
             divider
-            item("Independence", pct(t), y.map(pct), Theme.green)
+            item("Self-powered", pct(t), y.map(pct), Theme.text)
             divider
             item("Saved", Fmt.money(t.savingsDollars, cents: true), y.map { Fmt.money($0.savingsDollars, cents: true) }, Theme.green)
         }
         .padding(.vertical, 10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
     }
     private var divider: some View { Rectangle().fill(Theme.border).frame(width: 1, height: y == nil ? 26 : 38) }
     private func pct(_ t: History.Totals) -> String { t.independencePct.map { "\(Int($0.rounded()))%" } ?? "—" }
@@ -154,8 +383,8 @@ struct TodayStrip: View {
         VStack(spacing: 2) {
             Text(label.uppercased()).font(.system(size: 8.5, weight: .semibold)).tracking(0.5).foregroundStyle(Theme.dim)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            Text(value).font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(label == "Saved" ? color : Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+            Text(value).font(.system(size: 15, weight: .medium)).monospacedDigit()
+                .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.7)
             if let yesterday {
                 Text("yday " + yesterday).font(.system(size: 9, weight: .medium)).monospacedDigit()
                     .foregroundStyle(Theme.dim).lineLimit(1).minimumScaleFactor(0.7)
@@ -180,64 +409,41 @@ struct EmptyState: View {
                 Text("Loading…").foregroundStyle(Theme.dim)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 300)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-// Grid/backup state + time-of-use now, one line each.
+// Grid/backup state and the rate right now, as plain text over the page.
 struct StatusStrip: View {
     @Environment(Store.self) private var store
     let now: Now
-    /// One line: grid state + the current rate (short screens).
+    /// One line only (short screens).
     var compact = false
 
     var body: some View {
         let kind = store.sunvault?.kind ?? now.gridState.kind
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Circle().fill(kind == "backup" ? Theme.red : kind == "on_grid" ? Theme.green : Theme.dim).frame(width: 8, height: 8)
-                Text(kind == "backup" ? "SunVault on backup power" : kind == "on_grid" ? "SunVault on grid" : "Grid state unknown")
-                    .font(.footnote.weight(.semibold))
+        let color = kind == "backup" ? Theme.red : kind == "on_grid" ? Theme.green : Theme.dim
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Circle().fill(color).frame(width: 8, height: 8).shadow(color: color.opacity(0.8), radius: 4)
+                Text(kind == "backup" ? "On backup power" : kind == "on_grid" ? "On grid" : "Grid state unknown")
+                    .font(.system(size: 15, weight: .medium)).foregroundStyle(kind == "backup" ? Theme.red : Theme.text)
                 Spacer()
                 if let e = store.error {
                     Label(e, systemImage: "wifi.exclamationmark").font(.caption2).foregroundStyle(Theme.red).lineLimit(1)
                 } else if let t = now.dataTime {
+                    // The reading's own time (the PVS scans every few minutes).
                     Text("PVS \(Fmt.time(t))").font(.caption2).foregroundStyle(Theme.dim)
                 }
             }
-            if let p = store.tou?.now, compact {
-                Text("\(p.name) · \(Int((p.rate * 100).rounded()))¢/kWh").font(.footnote).foregroundStyle(Theme.dim).lineLimit(1)
-            } else if let p = store.tou?.now {
-                HStack(spacing: 4) {
-                    Text(p.name).font(.footnote.weight(.semibold))
-                    Text("now · \(Int((p.rate * 100).rounded()))¢/kWh").font(.footnote).foregroundStyle(Theme.dim)
-                    if let nx = p.next {
-                        Text("· \(nx.name) at \(Fmt.hour(nx.start))").font(.footnote).foregroundStyle(Theme.dim).lineLimit(1)
-                    }
-                }
+            if let p = store.tou?.now {
+                Text("\(p.name) · \(Int((p.rate * 100).rounded()))¢/kWh"
+                     + ((compact ? nil : p.next).map { " · \($0.name) at \(Fmt.hour($0.start))" } ?? ""))
+                    .font(.caption).foregroundStyle(Theme.dim).lineLimit(1)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(kind == "backup" ? Theme.red : Theme.border))
-    }
-}
-
-struct PowerTiles: View {
-    let now: Now
-
-    var body: some View {
-        let b = now.battery
-        TileGrid {
-            Tile(icon: "sun.max.fill", label: "Solar", value: Fmt.kw(now.solarKw), color: Theme.solar)
-            Tile(icon: "house.fill", label: "Home", value: Fmt.kw(now.homeKw), color: Theme.home)
-            Tile(icon: "battery.75percent", label: "Battery", value: Fmt.kw(b?.kw),
-                 sub: b.map { "\($0.state) · \(Fmt.pct($0.soc))" }, color: Theme.battery)
-            Tile(icon: "bolt.horizontal.fill", label: "Grid",
-                 value: now.grid.direction == "balanced" ? "0.0 kW" : Fmt.kw(now.grid.kw),
-                 sub: now.grid.direction, color: now.grid.direction == "exporting" ? Theme.green : Theme.grid)
-        }
     }
 }
 
@@ -253,291 +459,7 @@ struct Tile: View {
     }
 }
 
-// Power flow: home in the middle, solar above, grid left, battery right.
-// Same drawing as the web (600×420 design space). Active edges glow in the
-// source's color and thicken with kW; particles run faster with more power.
-private enum FD {
-    static let size = CGSize(width: 600, height: 440)
-    static let top: CGFloat = 32   // headroom so the solar halo isn't clipped
-    struct Node { let x, y, r: CGFloat; let icon, label: String; let color: Color }
-    static let solar = Node(x: 300, y: 62, r: 54, icon: "sun.max.fill", label: "SOLAR", color: Theme.solar)
-    static let grid = Node(x: 92, y: 232, r: 54, icon: "bolt.horizontal.fill", label: "GRID", color: Theme.grid)
-    static let battery = Node(x: 508, y: 232, r: 54, icon: "battery.75percent", label: "BATTERY", color: Theme.green)
-    static let home = Node(x: 300, y: 232, r: 66, icon: "house.fill", label: "HOME", color: Theme.home)
-
-    static func line(_ a: CGPoint, _ b: CGPoint) -> Path { Path { $0.move(to: a); $0.addLine(to: b) } }
-    static func curve(_ a: CGPoint, _ c1: CGPoint, _ c2: CGPoint, _ b: CGPoint) -> Path {
-        Path { $0.move(to: a); $0.addCurve(to: b, control1: c1, control2: c2) }
-    }
-    /// Path length in design-space points (sampled once).
-    static func length(_ key: String) -> Double {
-        if let l = lengths[key] { return l }
-        guard let e = edges.first(where: { $0.key == key }) else { return 100 }
-        var total = 0.0, last: CGPoint?
-        for i in 0...60 {
-            guard let pt = e.path.trimmedPath(from: 0, to: max(0.001, Double(i) / 60)).currentPoint else { continue }
-            if let l = last { total += hypot(pt.x - l.x, pt.y - l.y) }
-            last = pt
-        }
-        lengths[key] = total
-        return total
-    }
-    nonisolated(unsafe) static var lengths: [String: Double] = [:]
-
-    static let edges: [(key: String, path: Path, color: Color, track: Bool)] = [
-        // Source-to-home lines stop at the ring's outer edge.
-        ("solar_home", line(.init(x: 300, y: 118), .init(x: 300, y: 154)), Theme.solar, true),
-        ("grid_home", line(.init(x: 148, y: 232), .init(x: 226, y: 232)), Theme.grid, true),
-        ("battery_home", line(.init(x: 444, y: 232), .init(x: 374, y: 232)), Theme.green, true),
-        ("solar_battery", curve(.init(x: 344, y: 80), .init(x: 430, y: 88), .init(x: 500, y: 128), .init(x: 508, y: 184)), Theme.solar, true),
-        // Exports are green, like the grid's "exporting" state.
-        ("solar_grid", curve(.init(x: 256, y: 80), .init(x: 170, y: 88), .init(x: 100, y: 128), .init(x: 92, y: 184)), Theme.green, true),
-        ("grid_battery", curve(.init(x: 92, y: 280), .init(x: 110, y: 392), .init(x: 490, y: 392), .init(x: 508, y: 280)), Theme.grid, true),
-        ("battery_grid", curve(.init(x: 508, y: 280), .init(x: 490, y: 392), .init(x: 110, y: 392), .init(x: 92, y: 280)), Theme.green, false),
-    ]
-}
-
-struct FlowDiagram: View {
-    let now: Now
-
-    var body: some View {
-        GeometryReader { g in
-                let k = min(g.size.width / FD.size.width, g.size.height / FD.size.height)
-                let dx = (g.size.width - FD.size.width * k) / 2, dy = (g.size.height - FD.size.height * k) / 2
-                let xf = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: k, y: k).translatedBy(x: 0, y: FD.top)
-                let paths = now.flow.paths
-                ZStack {
-                    // tracks + active lines
-                    ForEach(FD.edges, id: \.key) { e in
-                        let kw = paths[e.key] ?? 0
-                        if e.track {
-                            e.path.applying(xf).stroke(Color.white.opacity(0.06), style: StrokeStyle(lineWidth: 3 * k, lineCap: .round))
-                        }
-                        if kw > 0.01 {
-                            e.path.applying(xf)
-                                .stroke(e.color.opacity(0.9), style: StrokeStyle(lineWidth: min(7, 2 + kw * 0.9) * k, lineCap: .round))
-                                .shadow(color: e.color.opacity(0.8), radius: 4 * k)
-                        }
-                    }
-                    // particles — positioned like the nodes, so they sit exactly on the lines
-                    TimelineView(.animation) { tl in
-                        let t = tl.date.timeIntervalSinceReferenceDate
-                        ZStack {
-                            ForEach(FD.edges, id: \.key) { e in
-                                let kw = paths[e.key] ?? 0
-                                if kw > 0.01 {
-                                    // Calm, distance-based pace (design-space px/s), one
-                                    // particle per ~90 px so short links don't bunch up.
-                                    let len = FD.length(e.key)
-                                    let speed = 18 + min(40, kw * 6)
-                                    let dots = max(1, min(3, Int((len / 90).rounded())))
-                                    let r = min(6, 3.5 + kw * 0.4) * k
-                                    ForEach(0..<dots, id: \.self) { i in
-                                        let f = (t * speed / len + Double(i) / Double(dots)).truncatingRemainder(dividingBy: 1)
-                                        if let pt = e.path.trimmedPath(from: 0, to: max(0.001, f)).currentPoint {
-                                            Circle().fill(e.color)
-                                                .frame(width: 2 * r, height: 2 * r)
-                                                .shadow(color: e.color, radius: 4 * k)
-                                                .opacity(min(1, min(f, 1 - f) * 6))
-                                                .position(pt.applying(xf))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    node(FD.solar, k: k, xf: xf, value: Fmt.kw(now.solarKw), sub: nil, active: now.solarKw > 0.01)
-                    // Grid glows red when importing, green when exporting.
-                    node(FD.Node(x: FD.grid.x, y: FD.grid.y, r: FD.grid.r, icon: FD.grid.icon, label: FD.grid.label,
-                                 color: now.grid.direction == "exporting" ? Theme.green : Theme.grid),
-                         k: k, xf: xf, value: now.grid.direction == "balanced" ? "0.0 kW" : Fmt.kw(now.grid.kw),
-                         sub: now.grid.direction == "balanced" ? nil : now.grid.direction, active: now.grid.direction != "balanced")
-                    socRing(k: k, xf: xf)
-                    node(FD.battery, k: k, xf: xf, value: Fmt.kw(now.battery?.kw),
-                         sub: now.battery.map { Fmt.pct($0.soc) },
-                         active: (now.battery?.state ?? "idle") != "idle")
-                    homeNode(k: k, xf: xf)
-                }
-        }
-        .aspectRatio(FD.size.width / FD.size.height, contentMode: .fit)
-    }
-
-    /// Scaled font size that never drops below `floor` points.
-    private func fs(_ base: CGFloat, _ k: CGFloat, floor: CGFloat) -> CGFloat { max(base * k, floor) }
-
-    private func node(_ n: FD.Node, k: CGFloat, xf: CGAffineTransform, value: String, sub: String?, active: Bool) -> some View {
-        let c = CGPoint(x: n.x, y: n.y).applying(xf)
-        return ZStack {
-            if active {
-                Circle().fill(RadialGradient(colors: [n.color.opacity(0.25), .clear], center: .center,
-                                             startRadius: n.r * k * 0.8, endRadius: (n.r + 26) * k))
-                    .frame(width: (n.r + 26) * 2 * k, height: (n.r + 26) * 2 * k)
-            }
-            Circle().fill(Color(hex: 0x111A26))
-                .overlay(Circle().strokeBorder(active ? n.color.opacity(0.45) : Color.white.opacity(0.07), lineWidth: 1))
-                .frame(width: n.r * 2 * k, height: n.r * 2 * k)
-            VStack(spacing: 1) {
-                if k >= 0.75 { Image(systemName: n.icon).font(.system(size: 18 * k)).foregroundStyle(n.color) }
-                // Tiny diagrams: just the number (the colors say which node is which).
-                if k >= 0.55 { Text(n.label).font(.system(size: fs(9, k, floor: 8), weight: .bold)).tracking(1).foregroundStyle(Theme.dim) }
-                Text(value).font(.system(size: fs(15, k, floor: 11), weight: .heavy)).monospacedDigit()
-                if let sub, k >= 0.7 { Text(sub).font(.system(size: fs(9, k, floor: 8), weight: .semibold)).foregroundStyle(Theme.dim) }
-            }
-            .lineLimit(1).minimumScaleFactor(0.55)
-            .frame(width: n.r * 2 * k - 6)
-        }
-        .position(c)
-    }
-
-    // Battery charge as a thin ring hugging the battery node.
-    private func socRing(k: CGFloat, xf: CGAffineTransform) -> some View {
-        let n = FD.battery
-        let soc = min(1, max(0, now.battery?.soc ?? 0))
-        let color = soc < 0.2 ? Theme.red : soc < 0.5 ? Theme.accent : Theme.green
-        return ProgressRing(value: soc, color: color, diameter: (n.r + 6) * 2 * k, width: 3.5 * k)
-            .position(CGPoint(x: n.x, y: n.y).applying(xf))
-    }
-
-    private func homeNode(k: CGFloat, xf: CGAffineTransform) -> some View {
-        let n = FD.home
-        let c = CGPoint(x: n.x, y: n.y).applying(xf)
-        let pct = (now.flow.selfPoweredPct ?? 0) / 100
-        let ring = (n.r + 6) * 2 * k
-        return ZStack {
-            Circle().fill(RadialGradient(colors: [n.color.opacity(0.22), .clear], center: .center,
-                                         startRadius: n.r * k * 0.8, endRadius: (n.r + 30) * k))
-                .frame(width: (n.r + 30) * 2 * k, height: (n.r + 30) * 2 * k)
-            ProgressRing(value: pct, color: Theme.solar, diameter: ring, width: 3.5 * k)
-            Circle().fill(Color(hex: 0x111A26))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.07), lineWidth: 1))
-                .frame(width: n.r * 2 * k, height: n.r * 2 * k)
-            VStack(spacing: 2) {
-                if k >= 0.75 { Image(systemName: n.icon).font(.system(size: 22 * k)).foregroundStyle(n.color) }
-                if k >= 0.55 { Text(n.label).font(.system(size: fs(9, k, floor: 8), weight: .bold)).tracking(1).foregroundStyle(Theme.dim) }
-                Text(Fmt.kw(now.homeKw)).font(.system(size: fs(21, k, floor: 13), weight: .heavy)).monospacedDigit()
-                // self-powered lives in the ring + the legend
-            }
-            .lineLimit(1).minimumScaleFactor(0.55)
-            .frame(width: n.r * 2 * k - 8)
-        }
-        .position(c)
-    }
-}
-
-struct BatterySection: View {
-    @Environment(Store.self) private var store
-    let now: Now
-    /// The mode buttons; only the laptop posture's control deck shows them here.
-    var showPicker = false
-
-    var body: some View {
-        let b = now.battery
-        SectionHead(title: "SunVault", trailing: b.map { ($0.stale ? "last reading " : "updated ") + Fmt.time($0.fetchedAt) })
-        TileGrid(wide: 3) {
-            StatTile(label: "State of charge", value: Fmt.pct(b?.soc)) {
-                ProgressView(value: min(1, max(0, b?.soc ?? 0)))
-                    .tint((b?.soc ?? 1) < 0.2 ? Theme.red : (b?.soc ?? 1) < 0.5 ? Theme.accent : Theme.green)
-                if let label = b?.modeLabel ?? store.currentMode.flatMap(modeLabel) { ModeChip(label: label) }
-            }
-            StatTile(label: b?.state == "charging" ? "↓ Charging" : b?.state == "discharging" ? "↑ Discharging" : "· Idle",
-                     value: Fmt.kw(b?.kw), sub: chargeText(b))
-            StatTile(label: "Backup time", value: Fmt.backup(b?.backupMin), sub: "at current load")
-        }
-        if showPicker { BatteryModePicker() }
-    }
-
-    private func chargeText(_ b: Now.Battery?) -> String {
-        guard let b else { return " " }
-        switch b.state {
-        case "charging":
-            return ["solar": "storing solar", "solar+grid": "from solar + grid", "grid": "from grid"][b.chargeSource ?? ""] ?? " "
-        case "discharging": return "powering home"
-        default: return "standby"
-        }
-    }
-}
-
-func modeLabel(_ value: String) -> String? { batteryModes.first { $0.value == value }?.label }
-
-struct ModeChip: View {
-    let label: String
-    var body: some View {
-        Text("\(label) mode").font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
-            .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(Theme.accent.opacity(0.15), in: Capsule())
-    }
-}
-
-struct BatteryModePicker: View {
-    @Environment(Store.self) private var store
-
-    var body: some View {
-        Card(title: "Mode") {
-            HStack(spacing: 8) {
-                ForEach(batteryModes, id: \.value) { m in
-                    let on = store.currentMode == m.value
-                    Button {
-                        Task { await store.setBatteryMode(m.value, label: m.label) }
-                    } label: {
-                        Text(m.label).font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(on ? Theme.accent : .clear, in: Capsule())
-                            .overlay(Capsule().strokeBorder(on ? Theme.accent : Theme.border))
-                            .foregroundStyle(on ? Color.black : Theme.dim)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.modeBusy || on)
-                }
-            }
-            if let msg = store.modeMessage {
-                Text(msg).font(.caption).foregroundStyle(msg.hasPrefix("Not") ? Theme.red : Theme.dim)
-            }
-        }
-    }
-}
-
-
-// Since midnight: what the sun made, what the house used, and what it saved.
-struct TodayTiles: View {
-    let t: History.Totals
-    var body: some View {
-        SectionHead(title: "Today")
-        TileGrid {
-            StatTile(icon: "sun.max.fill", label: "Solar made", value: Fmt.kwh(t.solarKwh), sub: nil, color: Theme.solar)
-            StatTile(icon: "house.fill", label: "Home used", value: Fmt.kwh(t.homeKwh), sub: nil, color: Theme.home)
-            StatTile(icon: "leaf.fill", label: "Independence", value: t.independencePct.map { "\(Int($0.rounded()))%" } ?? "—",
-                     sub: "solar made ÷ home used", color: Theme.green)
-            StatTile(icon: "dollarsign.circle", label: "Saved", value: Fmt.money(t.savingsDollars, cents: true),
-                     sub: (t.gridNetKwh ?? 0) >= 0 ? "\(Fmt.kwh(t.gridImportKwh)) from the grid" : "\(Fmt.kwh(t.gridExportKwh)) sent to the grid",
-                     color: Theme.green, valueColor: Theme.green)
-        }
-    }
-}
-
-
-// The Now screen's flow card: the diagram, plus where the home's power
-// comes from (and where the rest goes). Side by side when there's room.
-struct FlowCard: View {
-    let now: Now
-
-    var body: some View {
-        Card(title: "Energy flow", trailing: now.fetchedAt.map { "live · " + Fmt.time($0) }) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 28) {
-                    FlowDiagram(now: now).frame(minWidth: 460, maxWidth: 680)
-                    FlowLegend(now: now).frame(width: 250)
-                }
-                .frame(minWidth: 760)
-                VStack(spacing: 14) {
-                    FlowDiagram(now: now).frame(maxWidth: 560)
-                    FlowLegend(now: now)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-}
-
+// Where the home's power comes from, and where the rest goes.
 struct FlowLegend: View {
     let now: Now
     /// Dashboard column: skip the headline caption to save height.
@@ -556,7 +478,7 @@ struct FlowLegend: View {
         VStack(alignment: .leading, spacing: compact ? 7 : 10) {
             CardLabel("Your home is using")
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(Fmt.kw(now.homeKw)).font(.system(size: 28, weight: .heavy, design: .rounded)).monospacedDigit()
+                Text(Fmt.kw(now.homeKw)).font(.system(size: 28, weight: .medium)).monospacedDigit()
                 if let sp = now.flow.selfPoweredPct {
                     Text("\(Int(sp))% self-powered").font(.caption.weight(.semibold)).foregroundStyle(Theme.green)
                 }
@@ -598,28 +520,5 @@ struct FlowLegend: View {
                     .overlay(Capsule().strokeBorder(Theme.border))
             }
         }
-    }
-}
-
-
-// A thin progress ring with a faint track, a soft gradient and a glow.
-struct ProgressRing: View {
-    let value: Double
-    let color: Color
-    let diameter: CGFloat
-    let width: CGFloat
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.06), lineWidth: width)
-            Circle().trim(from: 0, to: max(0.001, value))
-                .stroke(AngularGradient(colors: [color.opacity(0.55), color], center: .center,
-                                        startAngle: .degrees(0), endAngle: .degrees(360 * max(0.05, value))),
-                        style: StrokeStyle(lineWidth: width, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .shadow(color: color.opacity(0.6), radius: width * 1.2)
-                .animation(.easeInOut(duration: 0.8), value: value)
-        }
-        .frame(width: diameter, height: diameter)
     }
 }

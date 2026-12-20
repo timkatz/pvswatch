@@ -3,21 +3,26 @@ import SwiftUI
 
 // The dashboard's :root tokens (solar_dashboard.html).
 enum Theme {
-    static let bg = Color(hex: 0x0C1117)
-    static let card = Color(hex: 0x151D27)
-    static let border = Color(hex: 0x1E2A3A)
-    static let text = Color(hex: 0xE4E8EE)
-    static let dim = Color(hex: 0x7A8A9E)
-    static let accent = Color(hex: 0xF59E0B)
-    static let green = Color(hex: 0x22C55E)
-    static let red = Color(hex: 0xEF4444)
-    static let blue = Color(hex: 0x3B82F6)
-    static let cyan = Color(hex: 0x06B6D4)
+    // Near-black, neutral greys, light type: the house photo sits straight on the page.
+    static let bg = Color(hex: 0x000000)
+    static let card = Color(hex: 0x121214)
+    static let raised = Color(hex: 0x1C1C1F)
+    static let border = Color(hex: 0x232326)
+    static let text = Color(hex: 0xF2F2F4)
+    static let dim = Color(hex: 0x8A8A90)
+    static let accent = Color(hex: 0xFFB629)
+    static let green = Color(hex: 0x30D158)
+    static let red = Color(hex: 0xFF453A)
+    static let blue = Color(hex: 0x4A9EFF)
+    static let cyan = Color(hex: 0x64D2FF)
+    /// Controls and selections: white on black.
+    static let tint = Color(hex: 0xF2F2F4)
 
     static let solar = accent
     static let home = blue
     static let battery = green
-    static let grid = red
+    static let grid = Color(hex: 0xC7CBD3)
+    static let radius: CGFloat = 18
 }
 
 extension Color {
@@ -89,8 +94,8 @@ struct Card<Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
     }
 }
 
@@ -188,7 +193,7 @@ struct StatTile<Footer: View>: View {
                 if let icon { Image(systemName: icon).foregroundStyle(color).font(.footnote) }
                 CardLabel(label).lineLimit(1)
             }
-            Text(value).font(.system(size: small ? 20 : 26, weight: .heavy, design: .rounded)).monospacedDigit()
+            Text(value).font(.system(size: small ? 19 : 26, weight: .medium)).monospacedDigit()
                 .foregroundStyle(valueColor).lineLimit(1).minimumScaleFactor(0.6)
                 .layoutPriority(1)
             footer
@@ -196,8 +201,8 @@ struct StatTile<Footer: View>: View {
         }
         .padding(small ? 10 : 14)
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
     }
 }
 

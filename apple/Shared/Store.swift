@@ -39,6 +39,55 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+// The History screen's window: a calendar day, week, month or year, and
+// how many of them back from now (0 = the current one, to date).
+enum HistoryUnit: String, CaseIterable, Identifiable {
+    case day, week, month, year
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    var component: Calendar.Component {
+        switch self {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        }
+    }
+}
+
+struct HistoryPeriod: Equatable {
+    var unit: HistoryUnit = .day
+    var back = 0
+
+    /// Weeks start on Sunday, like the server's calendar ranges.
+    static var calendar: Calendar { var c = Calendar.current; c.firstWeekday = 1; return c }
+
+    /// The whole period; the current one ends now.
+    func window(now: Date = Date()) -> (start: Date, end: Date) {
+        let cal = Self.calendar
+        let anchor = cal.date(byAdding: unit.component, value: -back, to: now) ?? now
+        guard let i = cal.dateInterval(of: unit.component, for: anchor) else { return (now.addingTimeInterval(-86400), now) }
+        return (i.start, min(i.end, now))
+    }
+
+    var title: String {
+        let w = window()
+        let last = w.end.addingTimeInterval(-1)
+        switch unit {
+        case .day:
+            let d = w.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+            return back == 0 ? "Today · \(d)" : back == 1 ? "Yesterday · \(d)" : d
+        case .week:
+            let r = "\(w.start.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day()))"
+            return back == 0 ? "This week · \(r)" : back == 1 ? "Last week · \(r)" : r
+        case .month:
+            return w.start.formatted(.dateTime.month(.wide).year())
+        case .year:
+            return w.start.formatted(.dateTime.year())
+        }
+    }
+}
+
 @Observable
 final class Store {
     // The pvswatch server, e.g. https://pvswatch.<tailnet>.ts.net. Set in
@@ -58,7 +107,8 @@ final class Store {
     var today: History.Totals?
     /// The whole of yesterday, shown next to today.
     var yesterday: History.Totals?
-    var historyRange = "24h" { didSet { Task { await loadHistory() } } }
+    var historyPeriod = HistoryPeriod() { didSet { if historyPeriod != oldValue { Task { await loadHistory() } } } }
+    var historyLoading = false
     var outages: Outages?
     var tou: Tou?
     var finance: Finance?
@@ -142,7 +192,14 @@ final class Store {
 
     func loadHistory() async {
         guard let api else { return }
-        history = try? await api.get("api/v1/history?range=\(historyRange)")
+        let period = historyPeriod
+        let w = period.window()
+        historyLoading = true
+        let h: History? = try? await api.get("api/v1/history?start=\(Int(w.start.timeIntervalSince1970))&end=\(Int(w.end.timeIntervalSince1970))")
+        // A slower, older request must not overwrite a newer period.
+        guard period == historyPeriod else { return }
+        history = h
+        historyLoading = false
     }
 
     func loadOutages() async {

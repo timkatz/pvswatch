@@ -12,6 +12,7 @@ struct Now: Decodable {
     let grid: Grid
     let battery: Battery?
     let houseSides: HouseSides?
+    let weather: Weather?
     let flow: Flow
     let lifetimeKwh: Double?
     let electrical: Electrical
@@ -34,6 +35,12 @@ struct Now: Decodable {
         let stale: Bool
         let mode: String?
         let modeLabel: String?
+    }
+    /// Current weather at the house; nil when the server has it turned off.
+    struct Weather: Decodable {
+        let kind: String        // clear | cloudy | overcast | fog | rain | storm | snow
+        let cloudPct: Double?
+        let tempF: Double?
     }
     struct HouseSides: Decodable {
         let l1Kw: Double
