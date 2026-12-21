@@ -55,7 +55,15 @@ Battery modes, as the SunStrong app names them: `SELF_CONSUMPTION` is Self-Suppl
   },
   "weather": {                 // current weather, for the house picture; null when WEATHER_LAT/LON are unset
     "kind": "cloudy",          // clear | cloudy | overcast | fog | rain | storm | snow
-    "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0, "wind_mph": 5.0, "is_day": true, "ts": 1777000000
+    "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0, "wind_mph": 5.0, "is_day": true, "ts": 1777000000,
+    // Three keyless services are asked (Open-Meteo, MET Norway, US NWS); `kind` is what most
+    // of them say and the numbers are the middle value. `agree` = how many reported `kind`.
+    "sources": ["met.no", "nws", "open-meteo"], "agree": 2,
+    "by_source": { "open-meteo": "cloudy", "met.no": "clear", "nws": "cloudy" }
+  },
+  "sky": {                     // where the sun and moon are now (degrees; az from north, clockwise); null without a place
+    "sun": { "el": 15.7, "az": 133.4 },
+    "moon": { "el": -30.1, "az": 345.4, "phase": 0.41 }   // phase: 0 = new, 0.5 = full
   },
   "house_sides": {             // home load per 120 V leg; null without per-leg meter data
     "l1_kw": 0.475, "l2_kw": 1.384, "gap_kw": 0.909,

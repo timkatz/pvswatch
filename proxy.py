@@ -1302,9 +1302,11 @@ def _midstate_record(value, now=None):
                    tags="grey_question")
 
 
-# Current weather for the house picture (sky, clouds, rain). From Open-Meteo,
-# which needs no key. Only the two coordinates above are sent.
-_weather = {"data": None}
+# Current weather for the house picture (sky, clouds, rain). Any one service
+# can be down or plain wrong, so three that need no key are asked and the
+# answer is what most of them say. Only the two coordinates above are sent.
+_weather = {"data": None, "nws_station": None}
+_WEATHER_UA = {"User-Agent": "pvswatch (home solar dashboard)", "Accept": "application/json"}
 
 
 def _weather_kind(code, cloud):
@@ -1325,7 +1327,23 @@ def _weather_kind(code, cloud):
     return "clear"
 
 
-def _weather_fetch():
+def _kind_from_cloud(cloud):
+    return "overcast" if cloud >= 85 else "cloudy" if cloud >= 35 else "clear"
+
+
+def _kind_from_text(text, cloud=None):
+    """A weather word ("Mostly Cloudy", "lightrain_day") to our kind."""
+    t = (text or "").lower()
+    for words, kind in ((("thunder", "tstm"), "storm"), (("snow", "sleet", "ice", "flurr"), "snow"),
+                        (("rain", "drizzle", "shower"), "rain"), (("fog", "mist", "haze", "smoke"), "fog"),
+                        (("overcast",), "overcast"), (("mostly cloudy",), "overcast"),
+                        (("cloud",), "cloudy"), (("clear", "fair", "sunny"), "clear")):
+        if any(w in t for w in words):
+            return kind
+    return _kind_from_cloud(cloud) if cloud is not None else None
+
+
+def _wx_open_meteo():
     r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=15, params={
         "latitude": WEATHER_LAT, "longitude": WEATHER_LON,
         "current": "temperature_2m,weather_code,cloud_cover,precipitation,wind_speed_10m,is_day",
@@ -1333,9 +1351,125 @@ def _weather_fetch():
     r.raise_for_status()
     c = r.json().get("current") or {}
     code, cloud = c.get("weather_code"), c.get("cloud_cover")
-    return {"kind": _weather_kind(code, cloud), "code": code,
-            "cloud_pct": cloud, "temp_f": c.get("temperature_2m"), "precip_in": c.get("precipitation"),
-            "wind_mph": c.get("wind_speed_10m"), "is_day": bool(c.get("is_day")), "ts": time.time()}
+    return {"kind": _weather_kind(code, cloud), "cloud_pct": cloud, "temp_f": c.get("temperature_2m"),
+            "precip_in": c.get("precipitation"), "wind_mph": c.get("wind_speed_10m")}
+
+
+def _wx_met_no():
+    r = requests.get("https://api.met.no/weatherapi/locationforecast/2.0/compact", timeout=15, headers=_WEATHER_UA,
+                     params={"lat": WEATHER_LAT, "lon": WEATHER_LON})
+    r.raise_for_status()
+    d = r.json()["properties"]["timeseries"][0]["data"]
+    i, nxt = d["instant"]["details"], d.get("next_1_hours") or {}
+    cloud, mm = i.get("cloud_area_fraction"), (nxt.get("details") or {}).get("precipitation_amount")
+    symbol = (nxt.get("summary") or {}).get("symbol_code", "").replace("partlycloudy", "partly cloud").replace("clearsky", "clear")
+    kind = _kind_from_text(symbol, cloud)
+    if kind in ("clear", "cloudy", "overcast") and cloud is not None:
+        kind = _kind_from_cloud(cloud)
+    c, ms = i.get("air_temperature"), i.get("wind_speed")
+    return {"kind": kind, "cloud_pct": cloud, "temp_f": None if c is None else c * 9 / 5 + 32,
+            "precip_in": None if mm is None else mm / 25.4, "wind_mph": None if ms is None else ms * 2.237}
+
+
+def _wx_nws():
+    """US National Weather Service: the newest usable report from the nearest
+    stations (a station's latest report is sometimes blank or hours old)."""
+    if not _weather["nws_station"]:
+        r = requests.get(f"https://api.weather.gov/points/{WEATHER_LAT},{WEATHER_LON}", timeout=15, headers=_WEATHER_UA)
+        r.raise_for_status()
+        r = requests.get(r.json()["properties"]["observationStations"], timeout=15, headers=_WEATHER_UA)
+        r.raise_for_status()
+        _weather["nws_station"] = [f["properties"]["stationIdentifier"] for f in r.json()["features"][:4]]
+    cover = {"CLR": 0, "SKC": 0, "FEW": 20, "SCT": 45, "BKN": 75, "OVC": 100, "VV": 100}
+    for station in _weather["nws_station"]:
+        r = requests.get(f"https://api.weather.gov/stations/{station}/observations", timeout=15, headers=_WEATHER_UA,
+                         params={"limit": 3})
+        if r.status_code != 200:
+            continue
+        for f in r.json().get("features") or []:
+            o = f["properties"]
+            if time.time() - datetime.fromisoformat(o["timestamp"]).timestamp() > 2 * 3600:
+                break
+            layers = [cover[l["amount"]] for l in o.get("cloudLayers") or [] if l.get("amount") in cover]
+            cloud = max(layers) if layers else None
+            kind = _kind_from_text(o.get("textDescription"), cloud)
+            if kind is None:
+                continue
+            if kind in ("clear", "cloudy", "overcast") and cloud is not None:
+                kind = _kind_from_cloud(cloud)
+            c, kmh = (o.get("temperature") or {}).get("value"), (o.get("windSpeed") or {}).get("value")
+            return {"kind": kind, "cloud_pct": cloud if cloud is not None else {"clear": 5, "cloudy": 45}.get(kind, 95),
+                    "temp_f": None if c is None else c * 9 / 5 + 32, "precip_in": None,
+                    "wind_mph": None if kmh is None else kmh * 0.6214}
+    raise ValueError("no recent report")
+
+
+_WEATHER_SOURCES = (("open-meteo", _wx_open_meteo), ("met.no", _wx_met_no), ("nws", _wx_nws))
+
+
+def _weather_agree(reads):
+    """One answer from several services: the kind most of them report (a tie
+    goes to the middle cloud cover), and the middle of each number."""
+    def mid(key):
+        v = sorted(r[key] for r in reads.values() if r.get(key) is not None)
+        return None if not v else round((v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2, 2)
+    kinds = [r["kind"] for r in reads.values()]
+    top = max(set(kinds), key=kinds.count)
+    cloud = mid("cloud_pct")
+    if kinds.count(top) * 2 <= len(kinds) and len(kinds) > 1:
+        wet = [k for k in kinds if k in ("rain", "storm", "snow", "fog")]
+        top = wet[0] if len(wet) * 2 > len(kinds) else _kind_from_cloud(cloud or 0)
+    return {"kind": top, "cloud_pct": cloud, "temp_f": mid("temp_f"), "precip_in": mid("precip_in"),
+            "wind_mph": mid("wind_mph"), "sources": sorted(reads), "agree": kinds.count(top),
+            "by_source": {k: r["kind"] for k, r in reads.items()}}
+
+
+def _weather_fetch():
+    reads = {}
+    for name, fn in _WEATHER_SOURCES:
+        try:
+            reads[name] = fn()
+        except Exception as e:
+            logger.warning("Weather from %s failed: %s", name, type(e).__name__)
+    if not reads:
+        raise RuntimeError("no weather service answered")
+    w = _weather_agree(reads)
+    sky = _sky_now() or {}
+    w.update(is_day=(sky.get("sun") or {}).get("el", 1) > 0, ts=time.time())
+    return w
+
+
+def _altaz(ra, dec, days, lat, lon):
+    """Right ascension/declination (radians) to height and compass bearing
+    (degrees; bearing from north, clockwise) at a place."""
+    gmst = math.radians((280.46061837 + 360.98564736629 * days) % 360)
+    h = gmst + math.radians(lon) - ra
+    la = math.radians(lat)
+    el = math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(h))
+    az = math.atan2(-math.sin(h), math.tan(dec) * math.cos(la) - math.sin(la) * math.cos(h))
+    return {"el": round(math.degrees(el), 1), "az": round(math.degrees(az) % 360, 1)}
+
+
+def _sky_now(ts=None):
+    """Where the sun and moon are right now (low-precision almanac formulas,
+    good to a degree or so), for drawing them over the house. None when no
+    place is set."""
+    try:
+        lat, lon = float(WEATHER_LAT), float(WEATHER_LON)
+    except ValueError:
+        return None
+    d = ((ts or time.time()) / 86400.0) + 2440587.5 - 2451545.0
+    rad, eps = math.radians, math.radians(23.439 - 0.00000036 * d)
+    g = rad(357.529 + 0.98560028 * d)
+    lam = rad(280.459 + 0.98564736 * d) + rad(1.915) * math.sin(g) + rad(0.020) * math.sin(2 * g)
+    sun = _altaz(math.atan2(math.cos(eps) * math.sin(lam), math.cos(lam)), math.asin(math.sin(eps) * math.sin(lam)), d, lat, lon)
+    ml = rad(218.316 + 13.176396 * d) + rad(6.289) * math.sin(rad(134.963 + 13.064993 * d))
+    mb = rad(5.128) * math.sin(rad(93.272 + 13.229350 * d))
+    moon = _altaz(math.atan2(math.sin(ml) * math.cos(eps) - math.tan(mb) * math.sin(eps), math.cos(ml)),
+                  math.asin(math.sin(mb) * math.cos(eps) + math.cos(mb) * math.sin(eps) * math.sin(ml)), d, lat, lon)
+    # 0 = new, 0.5 = full.
+    moon["phase"] = round(((ml - lam) / (2 * math.pi)) % 1, 2)
+    return {"sun": sun, "moon": moon}
 
 
 def _weather_watch():
@@ -1351,8 +1485,8 @@ def _weather_watch():
 def _weather_now():
     """The latest weather, or None when it is off or older than an hour."""
     if MOCK_PVS:
-        return {"kind": "cloudy", "code": 2, "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0,
-                "wind_mph": 5.0, "is_day": True, "ts": time.time()}
+        return {"kind": "cloudy", "cloud_pct": 45, "temp_f": 68.0, "precip_in": 0.0, "wind_mph": 5.0,
+                "sources": ["mock"], "agree": 1, "by_source": {"mock": "cloudy"}, "is_day": True, "ts": time.time()}
     w = _weather["data"]
     return w if w and time.time() - w["ts"] < 3600 else None
 
@@ -3688,6 +3822,7 @@ def build_now(data, fetched_at=None):
         "battery": battery,
         "house_sides": sides,
         "weather": _weather_now(),
+        "sky": _sky_now(),
         "flow": {"paths": flow, "headline": headline, "self_powered_pct": self_powered},
         "lifetime_kwh": _fnum(mp.get("net_ltea_3phsum_kwh")),
         "electrical": {
