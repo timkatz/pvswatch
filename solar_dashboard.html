@@ -2502,7 +2502,12 @@ function renderHouse() {
   let ox = w * oxf, oy = h * oyf;
   const orb = document.getElementById('houseOrb');
   orb.className = 'orb ' + (isSun ? 'sun' : 'moon'); orb.style.left = ox + 'px'; orb.style.top = oy + 'px'; orb.style.opacity = String((1 - cloud * 0.75) * oAlpha);
-  if (oAlpha <= 0.3 && at.solar) { const n = Math.max(0.001, Math.hypot(sRight, sUp)); ox = at.solar.x + sRight / n * h * 0.5; oy = at.solar.y - sUp / n * h * 0.5; }
+  // Sun out of view: run the sunshine back to the edge of the picture, so it never stops in mid-air.
+  if (oAlpha <= 0.3 && at.solar) {
+    const n = Math.max(0.001, Math.hypot(sRight, sUp)), dx = sRight / n, dy = -sUp / n, x = at.solar.x, y = at.solar.y;
+    const t = Math.max(0, Math.min(dx > 0 ? (w - x) / dx : dx < 0 ? -x / dx : Infinity, dy > 0 ? (h - y) / dy : dy < 0 ? -y / dy : Infinity));
+    ox = x + dx * t; oy = y + dy * t;
+  }
   if (isSun && sk.sun.el > 0 && flows.solar) {
     const k = Math.min(1, amounts.solar / 5), a = at.solar;
     for (const dx of [-9, 0, 9]) streams += `<path d="M${ox + dx * 0.3},${oy} L${a.x + dx},${a.y}" fill="none" stroke="url(#sunRay)" stroke-width="${5 + 5 * k}" stroke-linecap="round"/>` +
