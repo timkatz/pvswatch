@@ -213,7 +213,8 @@ struct HouseHero: View {
                     .accessibilityHidden(true)
                 // Sunshine coming down onto the array, and the home's glow.
                 FlowLines(sun: now.solarKw > 0.01 && HouseModel.orbit.isSun ? {
-                              let q = HouseModel.orbPoint(yaw: yaw, size: CGSize(width: w, height: h))
+                              let a = placed.first { $0.c.id == "solar" }?.a ?? .zero
+                              let q = HouseModel.sunRayStart(yaw: yaw, to: CGPoint(x: a.x - ox, y: a.y - oy), size: CGSize(width: w, height: h))
                               return CGPoint(x: ox + q.x, y: oy + q.y)
                           }() : nil,
                           array: placed.first { $0.c.id == "solar" }?.a ?? .zero,

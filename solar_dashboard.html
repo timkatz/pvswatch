@@ -2490,9 +2490,18 @@ function renderHouse() {
   const sk = s.sky || (() => { const hr = new Date().getHours() + new Date().getMinutes() / 60, up = hr > 6.5 && hr < 17.5;
     return { sun: { el: up ? 50 * Math.sin((hr - 6.5) / 11 * Math.PI) : -20, az: 90 + (hr - 6.5) / 11 * 180 }, moon: { el: 40, az: 150, phase: 0.5 } }; })();
   const isSun = sk.sun.el > -3, body = isSun ? sk.sun : sk.moon, cloud = ((s.weather || {}).cloud_pct || 0) / 100;
-  const ox = w * (0.5 + 0.4 * Math.sin(body.az * Math.PI / 180 + yaw)), oy = h * (0.16 - 0.09 * Math.min(1, Math.max(isSun ? 0 : 8, body.el) / 65));
+  // The sky is a dome round the house: the disc sits on the line its light
+  // really arrives along, slides off the side as you turn, and is gone when
+  // it is behind you.
+  const se = Math.max(8, body.el) * Math.PI / 180, sd = body.az * Math.PI / 180 + yaw;
+  const sAway = Math.cos(se) * Math.cos(sd), sRight = Math.cos(se) * Math.sin(sd), sUp = Math.sin(se) * cp + sAway * sp;
+  const smooth = (v, a, b) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const oyf = 0.16 - 0.09 * Math.min(1, se / (65 * Math.PI / 180)), oxf = sUp > 0.02 ? 0.5 + sRight / sUp * (0.5 - oyf) * h / w : 0.5;
+  const oAlpha = sUp > 0.02 ? (1 - smooth(Math.abs(oxf - 0.5), 0.42, 0.56)) * smooth(sAway, -0.2, 0.1) : 0;
+  let ox = w * oxf, oy = h * oyf;
   const orb = document.getElementById('houseOrb');
-  orb.className = 'orb ' + (isSun ? 'sun' : 'moon'); orb.style.left = ox + 'px'; orb.style.top = oy + 'px'; orb.style.opacity = String(1 - cloud * 0.75);
+  orb.className = 'orb ' + (isSun ? 'sun' : 'moon'); orb.style.left = ox + 'px'; orb.style.top = oy + 'px'; orb.style.opacity = String((1 - cloud * 0.75) * oAlpha);
+  if (oAlpha <= 0.3 && at.solar) { const n = Math.max(0.001, Math.hypot(sRight, sUp)); ox = at.solar.x + sRight / n * h * 0.5; oy = at.solar.y - sUp / n * h * 0.5; }
   if (isSun && sk.sun.el > 0 && flows.solar) {
     const k = Math.min(1, amounts.solar / 5), a = at.solar;
     for (const dx of [-9, 0, 9]) streams += `<path d="M${ox + dx * 0.3},${oy} L${a.x + dx},${a.y}" fill="none" stroke="url(#sunRay)" stroke-width="${5 + 5 * k}" stroke-linecap="round"/>` +
