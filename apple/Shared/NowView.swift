@@ -138,15 +138,21 @@ struct HouseHero: View {
 
     /// Power on the move, drawn on the house: each source's run to the
     /// home, with how much is flowing and which way.
-    private var streams: [(route: [SIMD3<Double>], color: Color, kw: Double, dir: Double)] {
+    private var streams: [HouseModel.Stream] {
         let b = now.battery
         let exporting = now.grid.direction == "exporting", balanced = now.grid.direction == "balanced"
         let bat: Double = b?.state == "discharging" ? 1 : b?.state == "charging" ? -1 : 0
+        func cg(_ c: Color) -> CGColor { c.resolve(in: EnvironmentValues()).cgColor }
         return [
-            (HouseModel.Route.solar, Theme.solar, abs(now.solarKw), now.solarKw > 0.01 ? 1 : 0),
-            (HouseModel.Route.battery, Theme.battery, abs(b?.kw ?? 0), bat),
-            (HouseModel.Route.grid, exporting ? Theme.green : Theme.grid, abs(now.grid.kw), balanced ? 0 : exporting ? -1 : 1),
+            .init(id: "solar", route: HouseModel.Route.solar, color: cg(Theme.solar), kw: abs(now.solarKw), dir: now.solarKw > 0.01 ? 1 : 0),
+            .init(id: "battery", route: HouseModel.Route.battery, color: cg(Theme.battery), kw: abs(b?.kw ?? 0), dir: bat),
+            .init(id: "grid", route: HouseModel.Route.grid, color: cg(exporting ? Theme.green : Theme.grid), kw: abs(now.grid.kw),
+                  dir: balanced ? 0 : exporting ? -1 : 1),
         ]
+    }
+    /// Changes when a stream's direction or size does, so they are redrawn.
+    private var flowKey: String {
+        streams.map { "\($0.id)\(Int($0.dir))\(Int(($0.kw * 4).rounded()))" }.joined() + (now.grid.direction)
     }
 
     /// Keep spinning after a flick, slowing to a stop.
@@ -177,9 +183,12 @@ struct HouseHero: View {
                     let p = HouseModel.project(c.point, yaw: yaw, size: CGSize(width: w, height: h))
                     return (c, CGPoint(x: ox + p.x, y: oy + p.y))
                 }
-                let ranked = pts.sorted { $0.1.y < $1.1.y }
+                // Each reading keeps its row whatever the angle, so a number
+                // never changes owner as the house turns: what makes power
+                // above, what uses or trades it below.
+                func row(_ ids: [String]) -> [(Callout, CGPoint)] { pts.filter { ids.contains($0.0.id) } }
                 var out: [(c: Callout, a: CGPoint, above: Bool, x: CGFloat)] = []
-                for (row, above) in [(Array(ranked.prefix(2)), true), (Array(ranked.suffix(2)), false)] {
+                for (row, above) in [(row(["solar", "battery"]), true), (row(["home", "grid"]), false)] {
                     let r = row.sorted { $0.1.x < $1.1.x }
                     let gap: CGFloat = big ? 150 : 108
                     var xs = r.map { min(max($0.1.x, 50), g.size.width - 50) }
@@ -193,7 +202,8 @@ struct HouseHero: View {
             }()
             let topY = max(22, oy + h * 0.06), botY = min(g.size.height - 22, oy + h * 0.94)
             ZStack {
-                SceneView(scene: house.scene, pointOfView: house.camera, options: [], antialiasingMode: .multisampling4X)
+                SceneView(scene: house.scene, pointOfView: house.camera, options: [.rendersContinuously], preferredFramesPerSecond: 30,
+                          antialiasingMode: .multisampling4X)
                     .frame(width: w, height: h)
                     // Soft edges, so the lot's corners melt away as it turns.
                     .mask(LinearGradient(stops: Self.fade, startPoint: .leading, endPoint: .trailing))
@@ -201,12 +211,14 @@ struct HouseHero: View {
                     .position(x: g.size.width / 2, y: g.size.height / 2)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                FlowLines(streams: streams.map { st in
-                    FlowLines.Stream(points: st.route.map { p in
-                        let q = HouseModel.project(p, yaw: yaw, size: CGSize(width: w, height: h))
-                        return CGPoint(x: ox + q.x, y: oy + q.y)
-                    }, color: st.color, kw: st.kw, dir: st.dir)
-                }, homeKw: now.homeKw)
+                // Sunshine coming down onto the array, and the home's glow.
+                FlowLines(sun: now.solarKw > 0.01 && HouseModel.orbit.isSun ? {
+                              let q = HouseModel.orbPoint(yaw: yaw, size: CGSize(width: w, height: h))
+                              return CGPoint(x: ox + q.x, y: oy + q.y)
+                          }() : nil,
+                          array: placed.first { $0.c.id == "solar" }?.a ?? .zero,
+                          home: placed.first { $0.c.id == "home" }?.a ?? .zero,
+                          solarKw: now.solarKw, homeKw: now.homeKw)
                 ForEach(placed, id: \.c.id) { e in
                     let half: CGFloat = big ? 26 : 21
                     let y = e.above ? topY : botY
@@ -214,10 +226,14 @@ struct HouseHero: View {
                     VStack(spacing: 1) {
                         Text(e.c.value).font(.system(size: big ? 22 : 17, weight: .medium)).monospacedDigit()
                             .foregroundStyle(Theme.text)
-                        Text(e.c.label).font(.system(size: big ? 10.5 : 9, weight: .semibold)).tracking(0.8)
-                            .foregroundStyle(Theme.dim)
+                        HStack(spacing: 4) {
+                            Circle().fill(e.c.color).frame(width: 6, height: 6)
+                            Text(e.c.label).font(.system(size: big ? 10.5 : 9, weight: .semibold)).tracking(0.8)
+                                .foregroundStyle(Theme.text.opacity(0.85))
+                        }
                     }
                     .lineLimit(1).fixedSize()
+                    .shadow(color: .black.opacity(0.9), radius: 4, y: 1)
                     .position(x: e.x, y: y)
                     .accessibilityElement(children: .combine)
                 }
@@ -253,22 +269,20 @@ struct HouseHero: View {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+        .task(id: flowKey) { HouseModel.flows(house.scene, streams) }
         // `-yaw <radians>` launch argument (development) picks the starting angle.
         .onAppear { house.yaw = UserDefaults.standard.string(forKey: "yaw").flatMap(Double.init) ?? savedYaw }
     }
 }
 
-// Power moving across the house: a soft line along each run, with dashes
-// that travel the way the power is going. More power = thicker and faster.
+// What is drawn over the picture: sunshine streaming down from the sun to
+// the array while it is making power, and a glow where the home uses it.
+// (The runs across the house itself are in the 3D scene.)
 private struct FlowLines: View {
-    struct Stream {
-        let points: [CGPoint]
-        let color: Color
-        let kw: Double
-        /// +1 = toward the home, −1 = away from it, 0 = nothing moving.
-        let dir: Double
-    }
-    let streams: [Stream]
+    let sun: CGPoint?
+    let array: CGPoint
+    let home: CGPoint
+    let solarKw: Double
     let homeKw: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -276,23 +290,22 @@ private struct FlowLines: View {
         TimelineView(.animation(paused: reduceMotion)) { tl in
             Canvas { ctx, _ in
                 let t = tl.date.timeIntervalSinceReferenceDate
-                for s in streams where s.points.count > 1 {
-                    var path = Path(); path.addLines(s.points)
-                    guard s.dir != 0 else {
-                        ctx.stroke(path, with: .color(s.color.opacity(0.14)), lineWidth: 1)
-                        continue
+                if let sun {
+                    let k = min(1, solarKw / 5)
+                    // Three rays fanning a little, so it reads as light, not a wire.
+                    for i in -1...1 {
+                        let dx = CGFloat(i) * 9
+                        var ray = Path(); ray.move(to: CGPoint(x: sun.x + dx * 0.3, y: sun.y)); ray.addLine(to: CGPoint(x: array.x + dx, y: array.y))
+                        ctx.stroke(ray, with: .linearGradient(Gradient(colors: [Theme.solar.opacity(0), Theme.solar.opacity(0.16 + 0.2 * k)]),
+                                                              startPoint: sun, endPoint: array),
+                                   style: StrokeStyle(lineWidth: 5 + 5 * k, lineCap: .round))
+                        let phase = reduceMotion ? 0 : -(t * (30 + 70 * k)).truncatingRemainder(dividingBy: 26) + Double(i) * 8
+                        ctx.stroke(ray, with: .color(Theme.solar.opacity(0.9)),
+                                   style: StrokeStyle(lineWidth: 1.4 + 1.6 * k, lineCap: .round, dash: [4, 22], dashPhase: phase))
                     }
-                    let k = min(1, s.kw / 5)
-                    let width = 1.6 + 3.2 * k
-                    let round = StrokeStyle(lineWidth: width + 5, lineCap: .round, lineJoin: .round)
-                    ctx.stroke(path, with: .color(s.color.opacity(0.16)), style: round)
-                    ctx.stroke(path, with: .color(s.color.opacity(0.5)), lineWidth: 1)
-                    let phase = reduceMotion ? 0 : -(t * (24 + 80 * k) * s.dir).truncatingRemainder(dividingBy: 22)
-                    ctx.stroke(path, with: .color(s.color),
-                               style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: [5, 17], dashPhase: phase))
                 }
                 // The home breathes where it all arrives.
-                if homeKw > 0.01, let home = streams.first?.points.last {
+                if homeKw > 0.01 {
                     let k = min(1, homeKw / 5), beat = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2.2)
                     let r = 9 + 12 * k + 4 * beat
                     ctx.fill(Path(ellipseIn: CGRect(x: home.x - r, y: home.y - r, width: 2 * r, height: 2 * r)),

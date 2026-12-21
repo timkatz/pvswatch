@@ -776,6 +776,11 @@
     .fd-halo  { opacity: 0; transition: opacity 0.6s; }
     .fd-halo.on { opacity: 1; animation: fdPulse 2.4s ease-in-out infinite; }
     .house .stream { stroke-dasharray: 5 17; }
+    .house .stream.ray { stroke-dasharray: 4 22; }
+    .house .orb { position: absolute; width: 0; height: 0; pointer-events: none; mix-blend-mode: screen; }
+    .house .orb::before { content: ''; position: absolute; left: -90px; top: -90px; width: 180px; height: 180px; border-radius: 50%; }
+    .house .orb.sun::before { background: radial-gradient(circle, #fffdf4 0 8%, rgba(255, 226, 160, 0.75) 9%, rgba(255, 190, 110, 0.28) 34%, transparent 70%); }
+    .house .orb.moon::before { background: radial-gradient(circle, #eef2ff 0 6.5%, rgba(184, 204, 255, 0.3) 8%, transparent 45%); }
     @keyframes fdPulse { 0%,100% { opacity: 0.55; } 50% { opacity: 1; } }
     .fd-soc { fill: none; stroke: var(--green); stroke-width: 3.5; stroke-linecap: round; filter: url(#fdGlow);
               transform: rotate(-90deg); transform-origin: 508px 232px; transition: stroke-dasharray 0.8s, stroke 0.4s; }
@@ -825,7 +830,9 @@
       @keyframes houseBead { from { offset-distance: 0%; } to { offset-distance: 100%; } }
       .house .stream { animation: houseStream 0.6s linear infinite; }
       .house .stream.out { animation-direction: reverse; }
-      @keyframes houseStream { to { stroke-dashoffset: -22; } }
+      @keyframes houseStream { from { stroke-dashoffset: var(--o, 0px); } to { stroke-dashoffset: calc(var(--o, 0px) - 22px); } }
+      .house .stream.ray { animation-name: houseRay; }
+      @keyframes houseRay { from { stroke-dashoffset: var(--o, 0px); } to { stroke-dashoffset: calc(var(--o, 0px) - 26px); } }
     }
 
     .flow-headline {
@@ -1115,6 +1122,7 @@
       <div class="flow-wrap" id="powerFlow">
         <div class="house" id="house" hidden>
           <img id="houseImg" alt="" draggable="false">
+          <div id="houseOrb" class="orb" aria-hidden="true"></div>
           <svg id="houseLines" aria-hidden="true"></svg>
           <div class="rain" aria-hidden="true"></div>
           <div class="hc" id="hc_solar"><b>—</b><span>Solar</span></div>
@@ -1552,7 +1560,7 @@ async function fetchData() {
       batteryTs: b ? b.fetched_at : null,
       batteryStale: b ? b.stale : false,
       sides: n.house_sides,
-      weather: n.weather,
+      weather: n.weather, sky: n.sky,
       flow: n.flow,
       ts: n.ts,
     };
@@ -2453,23 +2461,49 @@ function renderHouse() {
     const depth = Math.max(1, m.dist - (fwd * cp + d[1] * sp)), k = h / 2 / Math.tan(m.fov / 2) / depth;
     return { x: w / 2 + right * k, y: h / 2 - (d[1] * cp - fwd * sp) * k };
   };
-  const pts = Object.entries(m.anchors).map(([id, p]) => ({ id, ...proj(p) })).sort((a, b) => a.y - b.y);
+  const pts = Object.entries(m.anchors).map(([id, p]) => ({ id, ...proj(p) }));
+  const at = Object.fromEntries(pts.map(p => [p.id, p]));
   // Power on the move, drawn on the house: dashes run along each source's
   // path to the home, thicker and faster with more power.
   const amounts = { solar: Math.abs(s.prodKw || 0), battery: Math.abs(s.batteryKw || 0), grid: Math.abs(s.gridKw || 0) };
   let streams = '';
-  for (const [id, route] of Object.entries(m.routes || {})) {
-    const d = route.map(proj).map((q, j) => `${j ? 'L' : 'M'}${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' '), c = colors[id], f = flows[id];
-    if (!f) { streams += `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.14"/>`; continue; }
-    const k = Math.min(1, amounts[id] / 5), sw = (1.6 + 3.2 * k).toFixed(1);
-    streams += `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.16" stroke-width="${+sw + 5}" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.5"/>` +
-      `<path class="stream${f < 0 ? ' out' : ''}" d="${d}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" style="animation-duration:${(22 / (24 + 80 * k)).toFixed(2)}s"/>`;
+  // Only the stretches the camera can see from this angle are drawn, so
+  // the lines go behind roofs and walls like anything else on the house.
+  for (const [id, run] of Object.entries(m.paths || {})) {
+    const c = colors[id], f = flows[id], vis = run.vis[i] || '', q = run.pts.map(proj);
+    const k = Math.min(1, amounts[id] / 5), sw = (1.6 + 3.2 * k).toFixed(1), dur = (22 / (24 + 80 * k)).toFixed(2);
+    let len = 0, d = '', start = 0;
+    const flush = () => {
+      if (d.includes('L')) streams += !f ? `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.16"/>` :
+        `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.5"/>` +
+        `<path class="stream${f < 0 ? ' out' : ''}" d="${d}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" style="--o:${(-start % 22).toFixed(1)}px;animation-duration:${dur}s"/>`;
+      d = '';
+    };
+    q.forEach((pt, n) => {
+      if (n) len += Math.hypot(pt.x - q[n - 1].x, pt.y - q[n - 1].y);
+      if (vis[n] === '1') { if (!d) start = len; d += `${d ? 'L' : 'M'}${pt.x.toFixed(1)},${pt.y.toFixed(1)} `; } else flush();
+    });
+    flush();
+  }
+  // The sun or moon, where it is right now, and sunshine coming down onto
+  // the array while it is making power.
+  const sk = s.sky || (() => { const hr = new Date().getHours() + new Date().getMinutes() / 60, up = hr > 6.5 && hr < 17.5;
+    return { sun: { el: up ? 50 * Math.sin((hr - 6.5) / 11 * Math.PI) : -20, az: 90 + (hr - 6.5) / 11 * 180 }, moon: { el: 40, az: 150, phase: 0.5 } }; })();
+  const isSun = sk.sun.el > -3, body = isSun ? sk.sun : sk.moon, cloud = ((s.weather || {}).cloud_pct || 0) / 100;
+  const ox = w * (0.5 + 0.4 * Math.sin(body.az * Math.PI / 180 + yaw)), oy = h * (0.16 - 0.09 * Math.min(1, Math.max(isSun ? 0 : 8, body.el) / 65));
+  const orb = document.getElementById('houseOrb');
+  orb.className = 'orb ' + (isSun ? 'sun' : 'moon'); orb.style.left = ox + 'px'; orb.style.top = oy + 'px'; orb.style.opacity = String(1 - cloud * 0.75);
+  if (isSun && sk.sun.el > 0 && flows.solar) {
+    const k = Math.min(1, amounts.solar / 5), a = at.solar;
+    for (const dx of [-9, 0, 9]) streams += `<path d="M${ox + dx * 0.3},${oy} L${a.x + dx},${a.y}" fill="none" stroke="url(#sunRay)" stroke-width="${5 + 5 * k}" stroke-linecap="round"/>` +
+      `<path class="stream ray" d="M${ox + dx * 0.3},${oy} L${a.x + dx},${a.y}" fill="none" stroke="var(--accent)" stroke-opacity="0.9" stroke-width="${(1.4 + 1.6 * k).toFixed(1)}" stroke-linecap="round" style="--o:${dx}px;animation-duration:${(26 / (30 + 70 * k)).toFixed(2)}s"/>`;
+    streams = `<defs><linearGradient id="sunRay" gradientUnits="userSpaceOnUse" x1="${ox}" y1="${oy}" x2="${a.x}" y2="${a.y}"><stop offset="0" stop-color="#ffb21c" stop-opacity="0"/><stop offset="1" stop-color="#ffb21c" stop-opacity="${0.16 + 0.2 * k}"/></linearGradient></defs>` + streams;
   }
   // Two labels above, two below, spread so they never overlap.
   const gap = Math.min(170, w * 0.3), topY = h * 0.05, botY = h * 0.95;
   let lines = streams;
-  for (const [row, y] of [[pts.slice(0, 2), topY], [pts.slice(2), botY]]) {
+  // Each reading keeps its row at every angle, so a number never changes owner.
+  for (const [row, y] of [[[at.solar, at.battery], topY], [[at.home, at.grid], botY]]) {
     row.sort((a, b) => a.x - b.x);
     let xs = row.map(p => Math.min(Math.max(p.x, 50), w - 50));
     if (xs[1] - xs[0] < gap) { const mid = Math.min(Math.max((xs[0] + xs[1]) / 2, 50 + gap / 2), w - 50 - gap / 2); xs = [mid - gap / 2, mid + gap / 2]; }
