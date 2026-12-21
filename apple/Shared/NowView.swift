@@ -129,7 +129,7 @@ struct HouseHero: View {
                     color: Theme.battery, point: HouseModel.Anchor.battery,
                     flow: b?.state == "discharging" ? 1 : b?.state == "charging" ? -1 : 0),
             Callout(id: "grid", label: balanced ? "GRID" : "GRID · \(exporting ? "OUT" : "IN")",
-                    value: balanced ? "0.0 kW" : Fmt.kw(now.grid.kw), color: exporting ? Theme.green : Theme.grid,
+                    value: balanced ? "0.00 kW" : Fmt.kw(now.grid.kw), color: exporting ? Theme.green : Theme.grid,
                     point: HouseModel.Anchor.grid, flow: balanced ? 0 : exporting ? -1 : 1),
             Callout(id: "home", label: "HOME", value: Fmt.kw(now.homeKw), color: Theme.home,
                     point: HouseModel.Anchor.home, flow: now.homeKw > 0.01 ? 1 : 0),
@@ -224,13 +224,16 @@ struct HouseHero: View {
                     let y = e.above ? topY : botY
                     Leader(from: CGPoint(x: e.x, y: e.above ? y + half : y - half), to: e.a, color: e.c.color, flow: e.c.flow)
                     VStack(spacing: 1) {
-                        Text(e.c.value).font(.system(size: big ? 22 : 17, weight: .medium)).monospacedDigit()
+                        let value = Text(e.c.value).font(.system(size: big ? 22 : 17, weight: .medium)).monospacedDigit()
                             .foregroundStyle(Theme.text)
+                        // Top row: name above the number, so it stays on the dark part of the sky.
+                        if !e.above { value }
                         HStack(spacing: 4) {
                             Circle().fill(e.c.color).frame(width: 6, height: 6)
                             Text(e.c.label).font(.system(size: big ? 10.5 : 9, weight: .semibold)).tracking(0.8)
                                 .foregroundStyle(Theme.text.opacity(0.85))
                         }
+                        if e.above { value }
                     }
                     .lineLimit(1).fixedSize()
                     .shadow(color: .black.opacity(0.9), radius: 4, y: 1)

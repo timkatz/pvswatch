@@ -2519,11 +2519,11 @@ function renderHouse() {
     });
   }
   document.getElementById('houseLines').innerHTML = lines;
-  const kw = (v) => `${Math.abs(v || 0).toFixed(1)} kW`, put = (id, v, l) => { const e = document.getElementById('hc_' + id); e.firstElementChild.textContent = v; e.lastElementChild.textContent = l; };
+  const kw = (v) => { const a = Math.abs(v || 0); return `${a.toFixed(a < 10 ? 2 : 1)} kW`; }, put = (id, v, l) => { const e = document.getElementById('hc_' + id); e.firstElementChild.textContent = v; e.lastElementChild.textContent = l; };
   put('solar', kw(s.prodKw), 'Solar');
   put('home', kw(s.consKw), 'Home');
   put('battery', kw(s.batteryKw), s.batterySoc == null ? 'Battery' : `Battery · ${Math.round(s.batterySoc * 100)}%`);
-  put('grid', s.gridDirection === 'balanced' ? '0.0 kW' : kw(s.gridKw), s.gridDirection === 'exporting' ? 'Grid · out' : s.gridDirection === 'importing' ? 'Grid · in' : 'Grid');
+  put('grid', s.gridDirection === 'balanced' ? '0.00 kW' : kw(s.gridKw), s.gridDirection === 'exporting' ? 'Grid · out' : s.gridDirection === 'importing' ? 'Grid · in' : 'Grid');
 }
 initHouse();
 

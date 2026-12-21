@@ -34,7 +34,8 @@ extension Color {
 enum Fmt {
     static func kw(_ v: Double?) -> String {
         guard let v else { return "—" }
-        return abs(v) < 1 && abs(v) >= 0.0005 ? "\(Int((abs(v) * 1000).rounded())) W" : String(format: "%.1f kW", abs(v))
+        // Always kW, so every reading is on the same scale.
+        return String(format: abs(v) < 10 ? "%.2f kW" : "%.1f kW", abs(v))
     }
     static func kwh(_ v: Double?) -> String {
         guard let v else { return "—" }
