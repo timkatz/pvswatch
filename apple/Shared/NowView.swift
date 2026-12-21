@@ -136,6 +136,19 @@ struct HouseHero: View {
         ]
     }
 
+    /// Power on the move, drawn on the house: each source's run to the
+    /// home, with how much is flowing and which way.
+    private var streams: [(route: [SIMD3<Double>], color: Color, kw: Double, dir: Double)] {
+        let b = now.battery
+        let exporting = now.grid.direction == "exporting", balanced = now.grid.direction == "balanced"
+        let bat: Double = b?.state == "discharging" ? 1 : b?.state == "charging" ? -1 : 0
+        return [
+            (HouseModel.Route.solar, Theme.solar, abs(now.solarKw), now.solarKw > 0.01 ? 1 : 0),
+            (HouseModel.Route.battery, Theme.battery, abs(b?.kw ?? 0), bat),
+            (HouseModel.Route.grid, exporting ? Theme.green : Theme.grid, abs(now.grid.kw), balanced ? 0 : exporting ? -1 : 1),
+        ]
+    }
+
     /// Keep spinning after a flick, slowing to a stop.
     private func glide(_ velocity: Double) {
         coast?.cancel()
@@ -188,6 +201,12 @@ struct HouseHero: View {
                     .position(x: g.size.width / 2, y: g.size.height / 2)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+                FlowLines(streams: streams.map { st in
+                    FlowLines.Stream(points: st.route.map { p in
+                        let q = HouseModel.project(p, yaw: yaw, size: CGSize(width: w, height: h))
+                        return CGPoint(x: ox + q.x, y: oy + q.y)
+                    }, color: st.color, kw: st.kw, dir: st.dir)
+                }, homeKw: now.homeKw)
                 ForEach(placed, id: \.c.id) { e in
                     let half: CGFloat = big ? 26 : 21
                     let y = e.above ? topY : botY
@@ -236,6 +255,54 @@ struct HouseHero: View {
         }
         // `-yaw <radians>` launch argument (development) picks the starting angle.
         .onAppear { house.yaw = UserDefaults.standard.string(forKey: "yaw").flatMap(Double.init) ?? savedYaw }
+    }
+}
+
+// Power moving across the house: a soft line along each run, with dashes
+// that travel the way the power is going. More power = thicker and faster.
+private struct FlowLines: View {
+    struct Stream {
+        let points: [CGPoint]
+        let color: Color
+        let kw: Double
+        /// +1 = toward the home, −1 = away from it, 0 = nothing moving.
+        let dir: Double
+    }
+    let streams: [Stream]
+    let homeKw: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { tl in
+            Canvas { ctx, _ in
+                let t = tl.date.timeIntervalSinceReferenceDate
+                for s in streams where s.points.count > 1 {
+                    var path = Path(); path.addLines(s.points)
+                    guard s.dir != 0 else {
+                        ctx.stroke(path, with: .color(s.color.opacity(0.14)), lineWidth: 1)
+                        continue
+                    }
+                    let k = min(1, s.kw / 5)
+                    let width = 1.6 + 3.2 * k
+                    let round = StrokeStyle(lineWidth: width + 5, lineCap: .round, lineJoin: .round)
+                    ctx.stroke(path, with: .color(s.color.opacity(0.16)), style: round)
+                    ctx.stroke(path, with: .color(s.color.opacity(0.5)), lineWidth: 1)
+                    let phase = reduceMotion ? 0 : -(t * (24 + 80 * k) * s.dir).truncatingRemainder(dividingBy: 22)
+                    ctx.stroke(path, with: .color(s.color),
+                               style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: [5, 17], dashPhase: phase))
+                }
+                // The home breathes where it all arrives.
+                if homeKw > 0.01, let home = streams.first?.points.last {
+                    let k = min(1, homeKw / 5), beat = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2.2)
+                    let r = 9 + 12 * k + 4 * beat
+                    ctx.fill(Path(ellipseIn: CGRect(x: home.x - r, y: home.y - r, width: 2 * r, height: 2 * r)),
+                             with: .radialGradient(Gradient(colors: [Theme.home.opacity(0.55), Theme.home.opacity(0)]),
+                                                   center: home, startRadius: 0, endRadius: r))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

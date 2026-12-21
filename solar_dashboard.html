@@ -775,6 +775,7 @@
     .fd-node  { fill: #121214; stroke: rgba(255,255,255,0.07); stroke-width: 1; }
     .fd-halo  { opacity: 0; transition: opacity 0.6s; }
     .fd-halo.on { opacity: 1; animation: fdPulse 2.4s ease-in-out infinite; }
+    .house .stream { stroke-dasharray: 5 17; }
     @keyframes fdPulse { 0%,100% { opacity: 0.55; } 50% { opacity: 1; } }
     .fd-soc { fill: none; stroke: var(--green); stroke-width: 3.5; stroke-linecap: round; filter: url(#fdGlow);
               transform: rotate(-90deg); transform-origin: 508px 232px; transition: stroke-dasharray 0.8s, stroke 0.4s; }
@@ -822,6 +823,9 @@
     @media (prefers-reduced-motion: no-preference) {
       .house .bead { animation: houseBead 1.8s linear infinite; }
       @keyframes houseBead { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+      .house .stream { animation: houseStream 0.6s linear infinite; }
+      .house .stream.out { animation-direction: reverse; }
+      @keyframes houseStream { to { stroke-dashoffset: -22; } }
     }
 
     .flow-headline {
@@ -2442,16 +2446,29 @@ function renderHouse() {
     battery: s.batteryState === 'discharging' ? 1 : s.batteryState === 'charging' ? -1 : 0,
     grid: s.gridDirection === 'importing' ? 1 : s.gridDirection === 'exporting' ? -1 : 0 };
   const colors = { solar: 'var(--accent)', battery: 'var(--green)', grid: s.gridDirection === 'exporting' ? 'var(--green)' : '#c7cbd3', home: 'var(--blue)' };
-  const pts = Object.entries(m.anchors).map(([id, p]) => {
+  const proj = (p) => {
     const d = [p[0] - m.center[0], p[1] - m.center[1], p[2] - m.center[2]];
     const right = d[0] * cy - d[2] * sy, fwd = d[0] * sy + d[2] * cy;
     // Perspective, the same maths as the camera that took the pictures.
     const depth = Math.max(1, m.dist - (fwd * cp + d[1] * sp)), k = h / 2 / Math.tan(m.fov / 2) / depth;
-    return { id, x: w / 2 + right * k, y: h / 2 - (d[1] * cp - fwd * sp) * k };
-  }).sort((a, b) => a.y - b.y);
+    return { x: w / 2 + right * k, y: h / 2 - (d[1] * cp - fwd * sp) * k };
+  };
+  const pts = Object.entries(m.anchors).map(([id, p]) => ({ id, ...proj(p) })).sort((a, b) => a.y - b.y);
+  // Power on the move, drawn on the house: dashes run along each source's
+  // path to the home, thicker and faster with more power.
+  const amounts = { solar: Math.abs(s.prodKw || 0), battery: Math.abs(s.batteryKw || 0), grid: Math.abs(s.gridKw || 0) };
+  let streams = '';
+  for (const [id, route] of Object.entries(m.routes || {})) {
+    const d = route.map(proj).map((q, j) => `${j ? 'L' : 'M'}${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' '), c = colors[id], f = flows[id];
+    if (!f) { streams += `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.14"/>`; continue; }
+    const k = Math.min(1, amounts[id] / 5), sw = (1.6 + 3.2 * k).toFixed(1);
+    streams += `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.16" stroke-width="${+sw + 5}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<path d="${d}" fill="none" stroke="${c}" stroke-opacity="0.5"/>` +
+      `<path class="stream${f < 0 ? ' out' : ''}" d="${d}" fill="none" stroke="${c}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" style="animation-duration:${(22 / (24 + 80 * k)).toFixed(2)}s"/>`;
+  }
   // Two labels above, two below, spread so they never overlap.
   const gap = Math.min(170, w * 0.3), topY = h * 0.05, botY = h * 0.95;
-  let lines = '';
+  let lines = streams;
   for (const [row, y] of [[pts.slice(0, 2), topY], [pts.slice(2), botY]]) {
     row.sort((a, b) => a.x - b.x);
     let xs = row.map(p => Math.min(Math.max(p.x, 50), w - 50));
